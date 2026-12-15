@@ -1,0 +1,69 @@
+#* ZFI_SQL_RUNNER input - FQM_FLOW behaviour vs bank statements (TA1 client 100)
+#* House bank JPM01, from 1 Nov 2026. Change the dates and bank in the WHERE lines if needed.
+#* Q05 and Q06 match flow and statement on bank, account and date. A PX opening can land
+#* one day off its PBAI, so check those by hand against Q01 and Q04.
+
+#ID Q01
+#TITLE Bank statements per account and date (PBAI and CBAI)
+#FROM febko
+#FIELDS kukey, anwnd, hbkid, hktid, azdat, aznum, ssbtr, esbtr
+#WHERE hbkid = 'JPM01' AND azdat >= '20261101'
+#ORDERBY hktid, azdat, anwnd, kukey
+#MAXROWS 2000
+#END
+
+#ID Q02
+#TITLE Statement count per account, date and application (duplicates show as stmts > 1)
+#FROM febko
+#FIELDS hktid, azdat, anwnd, COUNT(*) AS stmts
+#WHERE hbkid = 'JPM01' AND azdat >= '20261101'
+#GROUPBY hktid, azdat, anwnd
+#ORDERBY hktid, azdat, anwnd
+#MAXROWS 2000
+#END
+
+#ID Q03
+#TITLE Flow summary per account, date, planning type and state
+#FROM fqm_flow
+#FIELDS house_bank_account, transaction_date, cmm_planning_type, cmm_state, flg_actual,
+  deleted, COUNT(*) AS flows, SUM( amount ) AS total
+#WHERE house_bank = 'JPM01' AND transaction_date >= '20261101'
+#GROUPBY house_bank_account, transaction_date, cmm_planning_type, cmm_state, flg_actual, deleted
+#ORDERBY house_bank_account, transaction_date, cmm_planning_type
+#MAXROWS 5000
+#END
+
+#ID Q04
+#TITLE Flow detail with internal reference (first 8 characters = statement number)
+#FROM fqm_flow
+#FIELDS flow_id, house_bank_account, transaction_date, cmm_planning_type, amount, cmm_state,
+  flg_actual, deleted, internal_reference, origin_document_id, create_timestamp
+#WHERE house_bank = 'JPM01' AND transaction_date >= '20261101'
+#ORDERBY house_bank_account, transaction_date, cmm_planning_type, create_timestamp
+#MAXROWS 5000
+#END
+
+#ID Q05
+#TITLE Flows with no bank statement for the same account and date
+#FROM fqm_flow AS f
+  LEFT OUTER JOIN febko AS k
+    ON  k~hbkid = f~house_bank AND k~hktid = f~house_bank_account
+    AND k~azdat = f~transaction_date
+#FIELDS f~flow_id, f~house_bank_account, f~transaction_date, f~cmm_planning_type, f~amount,
+  f~cmm_state, f~flg_actual, f~deleted, f~internal_reference
+#WHERE f~house_bank = 'JPM01' AND f~transaction_date >= '20261101' AND k~kukey IS NULL
+#ORDERBY f~house_bank_account, f~transaction_date, f~cmm_planning_type
+#MAXROWS 5000
+#END
+
+#ID Q06
+#TITLE Bank statements with no flow for the same account and date
+#FROM febko AS k
+  LEFT OUTER JOIN fqm_flow AS f
+    ON  f~house_bank = k~hbkid AND f~house_bank_account = k~hktid
+    AND f~transaction_date = k~azdat
+#FIELDS k~kukey, k~anwnd, k~hktid, k~azdat, k~aznum, k~ssbtr, k~esbtr
+#WHERE k~hbkid = 'JPM01' AND k~azdat >= '20261101' AND f~flow_id IS NULL
+#ORDERBY k~hktid, k~azdat, k~anwnd
+#MAXROWS 2000
+#END
