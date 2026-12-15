@@ -4,6 +4,8 @@ ABAP report `ZFI_SQL_RUNNER` ("SQL runner"). It reads a text file of queries, ru
 
 The report is strictly query-only and accepts ABAP SQL only. The whole input file is validated first (keyword and native-SQL guard, then this system's own ABAP syntax check). If any query fails, nothing runs and each failing query is listed with its reasons. The rules are in docs/HOWTO.txt.
 
+The selection screen has a second mode, "Export AI format guide". It writes a UTF-8 text file with the input format, the rules (generated from the same lists the validator uses), an example and, optionally, the field lists of tables or CDS entities you name, so an AI can write query files for the runner.
+
 The code is in abapGit format (starting folder `/src/`, folder logic PREFIX). The target SAP package is `ZQUERY_RUN`.
 
 ## Pull it into package ZQUERY_RUN (abapGit standalone offline repo)

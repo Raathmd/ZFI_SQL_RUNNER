@@ -25,6 +25,17 @@ CLASS lcl_runner DEFINITION FINAL.
                c_error   TYPE string VALUE `ERROR`,
                c_refused TYPE string VALUE `REFUSED`,
                c_skipped TYPE string VALUE `NOT RUN`.
+    CONSTANTS: c_tag_id      TYPE string VALUE `ID`,
+               c_tag_title   TYPE string VALUE `TITLE`,
+               c_tag_from    TYPE string VALUE `FROM`,
+               c_tag_fields  TYPE string VALUE `FIELDS`,
+               c_tag_where   TYPE string VALUE `WHERE`,
+               c_tag_groupby TYPE string VALUE `GROUPBY`,
+               c_tag_having  TYPE string VALUE `HAVING`,
+               c_tag_orderby TYPE string VALUE `ORDERBY`,
+               c_tag_maxrows TYPE string VALUE `MAXROWS`,
+               c_tag_end     TYPE string VALUE `END`.
+    CONSTANTS c_default_rows TYPE i VALUE 500.
     TYPES:
       BEGIN OF ty_query,
         id          TYPE string,
@@ -69,7 +80,25 @@ CLASS lcl_runner DEFINITION FINAL.
     CLASS-METHODS f4_open
       RETURNING VALUE(rv_file) TYPE string.
     CLASS-METHODS f4_save
+      IMPORTING iv_name        TYPE string OPTIONAL
       RETURNING VALUE(rv_file) TYPE string.
+    CLASS-METHODS write_file
+      IMPORTING iv_file      TYPE string
+                it_lines     TYPE string_table
+      RETURNING VALUE(rv_ok) TYPE abap_bool.
+    CLASS-METHODS check_auth
+      IMPORTING iv_name           TYPE string
+      RETURNING VALUE(rv_message) TYPE string.
+    CLASS-METHODS dml_words
+      RETURNING VALUE(rt_words) TYPE string_table.
+    CLASS-METHODS other_words
+      RETURNING VALUE(rt_words) TYPE string_table.
+    CLASS-METHODS native_words
+      RETURNING VALUE(rt_words) TYPE string_table.
+    CLASS-METHODS native_chars
+      RETURNING VALUE(rt_chars) TYPE string_table.
+    CLASS-METHODS agg_functions
+      RETURNING VALUE(rt_words) TYPE string_table.
     CLASS-METHODS chunks
       IMPORTING iv_text          TYPE string
                 iv_width         TYPE i
@@ -179,9 +208,9 @@ CLASS lcl_runner DEFINITION FINAL.
     METHODS parse_sources
       IMPORTING iv_text           TYPE string
       RETURNING VALUE(rt_sources) TYPE tt_source.
-    METHODS check_auth
-      IMPORTING iv_name           TYPE string
-      RETURNING VALUE(rv_message) TYPE string.
+    METHODS strip_lead
+      IMPORTING iv_text        TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
     METHODS get_entity
       IMPORTING iv_name          TYPE string
       RETURNING VALUE(ro_struct) TYPE REF TO cl_abap_structdescr
@@ -225,6 +254,43 @@ CLASS lcl_runner DEFINITION FINAL.
       RETURNING VALUE(rv_text) TYPE string.
 ENDCLASS.
 
+CLASS lcl_guide DEFINITION FINAL.
+  PUBLIC SECTION.
+    METHODS build
+      IMPORTING iv_cap          TYPE i
+                it_names        TYPE string_table
+      RETURNING VALUE(rt_lines) TYPE string_table.
+
+  PRIVATE SECTION.
+    TYPES:
+      BEGIN OF ty_field,
+        name   TYPE string,
+        type   TYPE string,
+        keyfld TYPE string,
+        text   TYPE string,
+      END OF ty_field,
+      tt_field TYPE STANDARD TABLE OF ty_field WITH EMPTY KEY.
+
+    DATA mt_out TYPE string_table.
+
+    METHODS add
+      IMPORTING iv_line TYPE string.
+    METHODS add_words
+      IMPORTING iv_label TYPE string
+                it_words TYPE string_table.
+    METHODS add_entity
+      IMPORTING iv_name TYPE string.
+    METHODS kind_text
+      IMPORTING iv_name        TYPE string
+      RETURNING VALUE(rv_kind) TYPE string.
+    METHODS ddic_fields
+      IMPORTING iv_name          TYPE string
+      RETURNING VALUE(rt_fields) TYPE tt_field.
+    METHODS rtti_fields
+      IMPORTING io_struct TYPE REF TO cl_abap_structdescr
+      CHANGING  ct_fields TYPE tt_field.
+ENDCLASS.
+
 DATA go_runner TYPE REF TO lcl_runner.
 DATA gs_res    TYPE lcl_runner=>ty_result.
 DATA gt_input  TYPE string_table.
@@ -233,15 +299,24 @@ DATA gv_idx    TYPE i.
 DATA gv_line   TYPE string.
 DATA gv_file   TYPE string.
 DATA gv_msg    TYPE string.
+DATA gv_nam    TYPE tabname.
 
+SELECTION-SCREEN BEGIN OF BLOCK b03 WITH FRAME TITLE TEXT-b03.
+  PARAMETERS p_run RADIOBUTTON GROUP md USER-COMMAND mdc DEFAULT 'X'.
+  PARAMETERS p_exp RADIOBUTTON GROUP md.
+SELECTION-SCREEN END OF BLOCK b03.
 SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-b01.
-  PARAMETERS p_in  TYPE localfile LOWER CASE OBLIGATORY.
+  PARAMETERS p_in  TYPE localfile LOWER CASE MODIF ID run.
   PARAMETERS p_cap TYPE i DEFAULT 5000 OBLIGATORY.
 SELECTION-SCREEN END OF BLOCK b01.
 SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE TEXT-b02.
-  PARAMETERS p_down AS CHECKBOX DEFAULT 'X'.
-  PARAMETERS p_out  TYPE localfile LOWER CASE.
+  PARAMETERS p_down AS CHECKBOX DEFAULT 'X' MODIF ID run.
+  PARAMETERS p_out  TYPE localfile LOWER CASE MODIF ID run.
 SELECTION-SCREEN END OF BLOCK b02.
+SELECTION-SCREEN BEGIN OF BLOCK b04 WITH FRAME TITLE TEXT-b04.
+  SELECT-OPTIONS s_nam FOR gv_nam NO INTERVALS MODIF ID exp.
+  PARAMETERS p_gout TYPE localfile LOWER CASE MODIF ID exp.
+SELECTION-SCREEN END OF BLOCK b04.
 
 CLASS lcl_runner IMPLEMENTATION.
 
@@ -274,6 +349,8 @@ CLASS lcl_runner IMPLEMENTATION.
     DATA lv_open  TYPE abap_bool.
     DATA lv_first TYPE abap_bool VALUE abap_true.
     DATA lv_block TYPE i.
+    DATA lv_second TYPE string.
+    DATA lv_up TYPE string.
 
     DATA(lv_cr) = substring( val = cl_abap_char_utilities=>cr_lf len = 1 ).
 
@@ -281,7 +358,7 @@ CLASS lcl_runner IMPLEMENTATION.
       DATA(lv_no) = sy-tabix.
       IF lv_first = abap_true.
         " strip a byte order mark or other leading noise
-        REPLACE FIRST OCCURRENCE OF PCRE `^[^#A-Za-z]+` IN lv_line WITH ``.
+        lv_line = strip_lead( lv_line ).
         lv_first = abap_false.
       ENDIF.
       lv_line = replace( val = lv_line sub = lv_cr with = `` occ = 0 ).
@@ -292,59 +369,70 @@ CLASS lcl_runner IMPLEMENTATION.
       ENDIF.
 
       IF lv_line(1) = '#'.
-        CLEAR: lv_raw, lv_value.
-        FIND PCRE `^#(\S+)\s*(.*)$` IN lv_line SUBMATCHES lv_raw lv_value.
+        CLEAR: lv_raw, lv_value, lv_second.
+        " tag and value are split at the first blank; # followed by a blank is a comment
+        DATA(lv_rest) = substring( val = lv_line off = 1 ).
+        IF lv_rest IS NOT INITIAL.
+          lv_second = substring( val = lv_rest len = 1 ).
+          IF lv_second <> ` `.
+            SPLIT lv_rest AT space INTO lv_raw lv_value.
+            lv_value = shift_left( val = lv_value ).
+          ENDIF.
+        ENDIF.
         lv_tag = to_upper( lv_raw ).
         CASE lv_tag.
-          WHEN 'ID'.
+          WHEN c_tag_id.
             IF lv_open = abap_true.
               APPEND ls_query TO rt_queries.
             ENDIF.
             CLEAR ls_query.
             ls_query-id = lv_value.
             lv_open = abap_true.
-          WHEN 'END'.
+          WHEN c_tag_end.
             IF lv_open = abap_true.
               APPEND ls_query TO rt_queries.
             ENDIF.
             CLEAR: ls_query, lv_open, lv_tag.
-          WHEN 'TITLE' OR 'FROM' OR 'FIELDS' OR 'WHERE' OR 'GROUPBY' OR 'HAVING' OR 'ORDERBY' OR 'MAXROWS'.
+          WHEN c_tag_title OR c_tag_from OR c_tag_fields OR c_tag_where OR c_tag_groupby OR c_tag_having OR c_tag_orderby OR c_tag_maxrows.
             IF lv_open = abap_false.
               CLEAR ls_query.
               lv_open = abap_true.
             ENDIF.
             CASE lv_tag.
-              WHEN 'TITLE'.   ls_query-title       = add_text( iv_old = ls_query-title       iv_new = lv_value ).
-              WHEN 'FROM'.    ls_query-from_clause = add_text( iv_old = ls_query-from_clause iv_new = lv_value ).
-              WHEN 'FIELDS'.  ls_query-field_list  = add_text( iv_old = ls_query-field_list  iv_new = lv_value ).
-              WHEN 'WHERE'.   ls_query-where_cond  = add_text( iv_old = ls_query-where_cond  iv_new = lv_value ).
-              WHEN 'GROUPBY'. ls_query-group_by    = add_text( iv_old = ls_query-group_by    iv_new = lv_value ).
-              WHEN 'HAVING'.  ls_query-having_cond = add_text( iv_old = ls_query-having_cond iv_new = lv_value ).
-              WHEN 'ORDERBY'. ls_query-order_by    = add_text( iv_old = ls_query-order_by    iv_new = lv_value ).
-              WHEN 'MAXROWS'. ls_query-max_rows    = add_text( iv_old = ls_query-max_rows    iv_new = lv_value ).
+              WHEN c_tag_title.   ls_query-title       = add_text( iv_old = ls_query-title       iv_new = lv_value ).
+              WHEN c_tag_from.    ls_query-from_clause = add_text( iv_old = ls_query-from_clause iv_new = lv_value ).
+              WHEN c_tag_fields.  ls_query-field_list  = add_text( iv_old = ls_query-field_list  iv_new = lv_value ).
+              WHEN c_tag_where.   ls_query-where_cond  = add_text( iv_old = ls_query-where_cond  iv_new = lv_value ).
+              WHEN c_tag_groupby. ls_query-group_by    = add_text( iv_old = ls_query-group_by    iv_new = lv_value ).
+              WHEN c_tag_having.  ls_query-having_cond = add_text( iv_old = ls_query-having_cond iv_new = lv_value ).
+              WHEN c_tag_orderby. ls_query-order_by    = add_text( iv_old = ls_query-order_by    iv_new = lv_value ).
+              WHEN c_tag_maxrows. ls_query-max_rows    = add_text( iv_old = ls_query-max_rows    iv_new = lv_value ).
             ENDCASE.
           WHEN OTHERS.
             " comment line such as #* or #-- ; an unknown word tag is refused
-            IF lv_raw IS NOT INITIAL.
-              DATA(lv_head) = substring( val = lv_tag len = 1 ).
-              IF lv_head CA sy-abcde.
-                lv_block = COND i( WHEN lv_open = abap_true THEN lines( rt_queries ) + 1 ELSE 0 ).
-                add_issue( iv_index = lv_block iv_text = |#{ lv_raw } [{ TEXT-e08 }]| ).
-              ENDIF.
+            lv_up = to_upper( lv_second ).
+            IF lv_up CA sy-abcde.
+              lv_block = COND i( WHEN lv_open = abap_true THEN lines( rt_queries ) + 1 ELSE 0 ).
+              add_issue( iv_index = lv_block iv_text = |#{ lv_rest } [{ TEXT-e08 }]| ).
             ENDIF.
             CLEAR lv_tag.
         ENDCASE.
       ELSEIF lv_open = abap_true AND lv_tag IS NOT INITIAL.
         " continuation line
         CASE lv_tag.
-          WHEN 'TITLE'.   ls_query-title       = add_text( iv_old = ls_query-title       iv_new = lv_line ).
-          WHEN 'FROM'.    ls_query-from_clause = add_text( iv_old = ls_query-from_clause iv_new = lv_line ).
-          WHEN 'FIELDS'.  ls_query-field_list  = add_text( iv_old = ls_query-field_list  iv_new = lv_line ).
-          WHEN 'WHERE'.   ls_query-where_cond  = add_text( iv_old = ls_query-where_cond  iv_new = lv_line ).
-          WHEN 'GROUPBY'. ls_query-group_by    = add_text( iv_old = ls_query-group_by    iv_new = lv_line ).
-          WHEN 'HAVING'.  ls_query-having_cond = add_text( iv_old = ls_query-having_cond iv_new = lv_line ).
-          WHEN 'ORDERBY'. ls_query-order_by    = add_text( iv_old = ls_query-order_by    iv_new = lv_line ).
-          WHEN 'MAXROWS'. ls_query-max_rows    = add_text( iv_old = ls_query-max_rows    iv_new = lv_line ).
+          WHEN c_tag_title.   ls_query-title       = add_text( iv_old = ls_query-title       iv_new = lv_line ).
+          WHEN c_tag_from.    ls_query-from_clause = add_text( iv_old = ls_query-from_clause iv_new = lv_line ).
+          WHEN c_tag_fields.  ls_query-field_list  = add_text( iv_old = ls_query-field_list  iv_new = lv_line ).
+          WHEN c_tag_where.   ls_query-where_cond  = add_text( iv_old = ls_query-where_cond  iv_new = lv_line ).
+          WHEN c_tag_groupby. ls_query-group_by    = add_text( iv_old = ls_query-group_by    iv_new = lv_line ).
+          WHEN c_tag_having.  ls_query-having_cond = add_text( iv_old = ls_query-having_cond iv_new = lv_line ).
+          WHEN c_tag_orderby. ls_query-order_by    = add_text( iv_old = ls_query-order_by    iv_new = lv_line ).
+          WHEN c_tag_maxrows. ls_query-max_rows    = add_text( iv_old = ls_query-max_rows    iv_new = lv_line ).
+          WHEN OTHERS.
+            " a line after #ID has no tag to continue
+            lv_block = lines( rt_queries ) + 1.
+            add_issue( iv_index = lv_block iv_text = |{ TEXT-e09 } [{ TEXT-e12 } { lv_no }]| ).
+            scan( iv_index = lv_block iv_where = |{ TEXT-e12 } { lv_no }| iv_text = lv_line ).
         ENDCASE.
       ELSE.
         " text that belongs to no tag is never run and never ignored
@@ -444,7 +532,7 @@ CLASS lcl_runner IMPLEMENTATION.
       lv_fields = `*`.
     ENDIF.
 
-    DATA(lv_max) = 500.
+    DATA(lv_max) = c_default_rows.
     DATA(lv_max_txt) = condense( val = is_query-max_rows ).
     IF lv_max_txt IS NOT INITIAL.
       IF lv_max_txt CO '0123456789'.
@@ -558,16 +646,16 @@ CLASS lcl_runner IMPLEMENTATION.
     DATA lv_quote TYPE string.
     DATA lv_c     TYPE string.
     DATA lv_mask  TYPE string.
+    DATA lv_word  TYPE string.
     DATA lt_tok   TYPE string_table.
+    CONSTANTS lc_word TYPE string VALUE `ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/`.
 
     IF iv_text IS INITIAL.
       RETURN.
     ENDIF.
-    DATA(lt_bad) = VALUE string_table(
-      ( `INSERT` ) ( `UPDATE` ) ( `DELETE` ) ( `MODIFY` ) ( `MERGE` ) ( `UPSERT` ) ( `REPLACE` )
-      ( `TRUNCATE` ) ( `DROP` ) ( `CREATE` ) ( `ALTER` ) ( `RENAME` ) ( `GRANT` ) ( `REVOKE` )
-      ( `COMMIT` ) ( `ROLLBACK` ) ( `CALL` ) ( `EXEC` ) ( `EXECUTE` ) ( `LOCK` ) ( `INTO` )
-      ( `WITH` ) ( `LIMIT` ) ( `TOP` ) ).
+    DATA(lt_bad) = dml_words( ).
+    APPEND LINES OF other_words( ) TO lt_bad.
+    APPEND LINES OF native_words( ) TO lt_bad.
 
     IF iv_text CS `;`.
       add_issue( iv_index = iv_index iv_text = |; [{ iv_where }]| ).
@@ -596,24 +684,26 @@ CLASS lcl_runner IMPLEMENTATION.
     ENDIF.
 
     " characters that are native SQL, or that could end or hide an ABAP statement
-    IF lv_mask CS `"`.
-      add_issue( iv_index = iv_index iv_text = |" [{ iv_where }]| ).
-    ENDIF.
-    IF lv_mask CS `||`.
-      add_issue( iv_index = iv_index iv_text = |\|\| [{ iv_where }]| ).
-    ELSEIF lv_mask CS `|`.
-      add_issue( iv_index = iv_index iv_text = |\| [{ iv_where }]| ).
-    ENDIF.
-    IF lv_mask CS `:`.
-      add_issue( iv_index = iv_index iv_text = |: [{ iv_where }]| ).
-    ENDIF.
-    IF lv_mask CS `.`.
-      add_issue( iv_index = iv_index iv_text = |. [{ iv_where }]| ).
-    ENDIF.
+    LOOP AT native_chars( ) INTO DATA(lv_char).
+      IF lv_mask CS lv_char.
+        add_issue( iv_index = iv_index iv_text = |{ lv_char } [{ iv_where }]| ).
+      ENDIF.
+    ENDLOOP.
 
     " whole words only, so UPDKZ or CREATED_BY are not hit
     lv_mask = to_upper( lv_mask ).
-    lv_mask = replace( val = lv_mask pcre = `[^A-Z0-9_/]` with = ` ` occ = 0 ).
+    DATA(lv_wlen) = strlen( lv_mask ).
+    lv_i = 0.
+    WHILE lv_i < lv_wlen.
+      lv_c = substring( val = lv_mask off = lv_i len = 1 ).
+      lv_i += 1.
+      IF lv_c CA lc_word.
+        lv_word = lv_word && lv_c.
+      ELSE.
+        lv_word = lv_word && ` `.
+      ENDIF.
+    ENDWHILE.
+    lv_mask = lv_word.
     SPLIT lv_mask AT space INTO TABLE lt_tok.
     LOOP AT lt_tok INTO DATA(lv_tok) WHERE table_line IS NOT INITIAL.
       IF line_exists( lt_bad[ table_line = lv_tok ] ).
@@ -730,6 +820,41 @@ CLASS lcl_runner IMPLEMENTATION.
       ENDIF.
       APPEND ls_result TO mt_results.
     ENDLOOP.
+  ENDMETHOD.
+
+  METHOD dml_words.
+    rt_words = VALUE #(
+      ( `INSERT` ) ( `UPDATE` ) ( `DELETE` ) ( `MODIFY` ) ( `MERGE` ) ( `UPSERT` ) ( `REPLACE` )
+      ( `TRUNCATE` ) ( `DROP` ) ( `CREATE` ) ( `ALTER` ) ( `RENAME` ) ( `GRANT` ) ( `REVOKE` )
+      ( `COMMIT` ) ( `ROLLBACK` ) ( `CALL` ) ( `EXEC` ) ( `EXECUTE` ) ( `LOCK` ) ).
+  ENDMETHOD.
+
+  METHOD other_words.
+    rt_words = VALUE #( ( `INTO` ) ( `WITH` ) ).
+  ENDMETHOD.
+
+  METHOD native_words.
+    rt_words = VALUE #( ( `LIMIT` ) ( `TOP` ) ).
+  ENDMETHOD.
+
+  METHOD native_chars.
+    rt_chars = VALUE #( ( `"` ) ( `|` ) ( `:` ) ( `.` ) ).
+  ENDMETHOD.
+
+  METHOD agg_functions.
+    rt_words = VALUE #( ( `COUNT` ) ( `MAX` ) ( `MIN` ) ( `SUM` ) ( `AVG` ) ).
+  ENDMETHOD.
+
+  METHOD strip_lead.
+    " leading characters other than # or a letter (byte order mark, blanks) are dropped
+    rv_text = iv_text.
+    WHILE rv_text IS NOT INITIAL.
+      DATA(lv_c) = to_upper( substring( val = rv_text len = 1 ) ).
+      IF lv_c = `#` OR lv_c CA sy-abcde.
+        EXIT.
+      ENDIF.
+      rv_text = substring( val = rv_text off = 1 ).
+    ENDWHILE.
   ENDMETHOD.
 
   METHOD build_sql.
@@ -1048,8 +1173,9 @@ CLASS lcl_runner IMPLEMENTATION.
 
     DATA(lv_item) = condense( val = to_upper( iv_item ) ).
 
-    FIND PCRE `^(COUNT|MAX|MIN|SUM|AVG)\s*\(\s*(DISTINCT\s+)?(.*?)\s*\)(?:\s+AS\s+(\S+))?$`
-         IN lv_item SUBMATCHES lv_fn lv_dist lv_arg lv_alias.
+    DATA(lv_funcs) = concat_lines_of( table = agg_functions( ) sep = `|` ).
+    DATA(lv_pattern) = `^(` && lv_funcs && `)\s*\(\s*(DISTINCT\s+)?(.*?)\s*\)(?:\s+AS\s+(\S+))?$`.
+    FIND PCRE lv_pattern IN lv_item SUBMATCHES lv_fn lv_dist lv_arg lv_alias.
     IF sy-subrc = 0.
       IF lv_alias IS INITIAL.
         RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = |Aggregate "{ iv_item }" needs an alias (... AS name)|.
@@ -1213,18 +1339,23 @@ CLASS lcl_runner IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD download.
-    DATA(lt_lines) = build_file( iv_input ).
-    cl_gui_frontend_services=>gui_download(
-      EXPORTING  filename = iv_file
-                 filetype = 'ASC'
-                 codepage = '4110'
-      CHANGING   data_tab = lt_lines
-      EXCEPTIONS OTHERS   = 1 ).
-    IF sy-subrc = 0.
+    DATA(lv_ok) = write_file( iv_file = iv_file it_lines = build_file( iv_input ) ).
+    IF lv_ok = abap_true.
       rv_message = |{ TEXT-m01 } { iv_file }|.
     ELSE.
       rv_message = |{ TEXT-e02 } { iv_file }|.
     ENDIF.
+  ENDMETHOD.
+
+  METHOD write_file.
+    DATA(lt_lines) = it_lines.
+    cl_gui_frontend_services=>gui_download(
+      EXPORTING  filename = iv_file
+                 filetype = `ASC`
+                 codepage = `4110`
+      CHANGING   data_tab = lt_lines
+      EXCEPTIONS OTHERS   = 1 ).
+    rv_ok = xsdbool( sy-subrc = 0 ).
   ENDMETHOD.
 
   METHOD upload.
@@ -1263,10 +1394,12 @@ CLASS lcl_runner IMPLEMENTATION.
     DATA lv_path   TYPE string.
     DATA lv_action TYPE i.
 
+    DATA(lv_default) = COND string( WHEN iv_name IS NOT INITIAL THEN iv_name
+                                    ELSE |zfi_sql_runner_{ sy-sysid }_{ sy-datum }.txt| ).
     cl_gui_frontend_services=>file_save_dialog(
       EXPORTING  window_title      = 'ZFI_SQL_RUNNER'
                  default_extension = 'txt'
-                 default_file_name = |zfi_sql_runner_{ sy-sysid }_{ sy-datum }.txt|
+                 default_file_name = lv_default
                  file_filter       = 'Text files (*.txt)|*.txt|All files (*.*)|*.*'
       CHANGING   filename          = lv_name
                  path              = lv_path
@@ -1329,6 +1462,239 @@ CLASS lcl_runner IMPLEMENTATION.
 
 ENDCLASS.
 
+CLASS lcl_guide IMPLEMENTATION.
+
+  METHOD build.
+    CLEAR mt_out.
+    DATA(lv_time) = |{ sy-datum DATE = ISO }T{ sy-uzeit TIME = ISO }|.
+
+    add( `ZFI_SQL_RUNNER - QUERY FILE FORMAT GUIDE (written for an AI assistant)` ).
+    add( |Program: ZFI_SQL_RUNNER   System: { sy-sysid }   Client: { sy-mandt }   SAP release: { sy-saprl }| ).
+    add( |Exported: { lv_time } (system time)| ).
+    add( `` ).
+    add( `INSTRUCTION` ).
+    add( `Write ONLY a query file in the format below. No prose, no explanations, no markdown code fences,` ).
+    add( `nothing before or after the file. The user will describe the data they want: turn each question` ).
+    add( `into one query block. Use only tables and CDS entities that exist; the FIELD LISTS section at the end` ).
+    add( `gives the exact field names for the ones the user asked about. The runner only reads data: it runs` ).
+    add( `nothing but a SELECT, and it refuses the WHOLE file if any rule below is broken.` ).
+    add( `` ).
+    add( `FORMAT` ).
+    add( `A file holds one or more query blocks. A tag starts with # in column 1 (leading blanks are allowed).` ).
+    add( `Tags are not case sensitive.` ).
+    add( |  #{ lcl_runner=>c_tag_id } <id>        starts a block (Q01, Q02, ...); if missing the runner numbers the blocks Q1, Q2, ...| ).
+    add( |  #{ lcl_runner=>c_tag_title } <text>   free text, shown in the result| ).
+    add( |  #{ lcl_runner=>c_tag_from } <source>  table, CDS entity or join in ABAP SQL syntax (required)| ).
+    add( |  #{ lcl_runner=>c_tag_fields } <list>  comma separated; default *  (* only for a single table or entity)| ).
+    add( |  #{ lcl_runner=>c_tag_where } <cond>   optional; literals only, no host variables (no @var)| ).
+    add( |  #{ lcl_runner=>c_tag_groupby } <list> optional; filled in automatically when FIELDS mixes fields and aggregates| ).
+    add( |  #{ lcl_runner=>c_tag_having } <cond>  optional| ).
+    add( |  #{ lcl_runner=>c_tag_orderby } <list> optional, comma separated| ).
+    add( |  #{ lcl_runner=>c_tag_maxrows } <n>    rows to return; default { lcl_runner=>c_default_rows }, never more than { iv_cap } in this run| ).
+    add( |  #{ lcl_runner=>c_tag_end }            ends the block| ).
+    add( `Continuation: a line that does not start with # continues the previous tag. Indent it. Use this for` ).
+    add( `long FROM, FIELDS and WHERE clauses. Blank lines are ignored.` ).
+    add( `Comments: a line starting with #* or #-- or # followed by a blank. A # directly followed by a letter` ).
+    add( `must be one of the tags above, otherwise the file is refused.` ).
+    add( `` ).
+    add( `FIELDS ITEMS ALLOWED` ).
+    add( `  src~field [AS alias]      src is the alias given in FROM (or the table name if no alias)` ).
+    add( `  field [AS alias]          only when the field name is unique across the sources` ).
+    add( `  COUNT( * ) AS name` ).
+    add( `  COUNT( [DISTINCT] src~field ) AS name` ).
+    add( |  { concat_lines_of( table = lcl_runner=>agg_functions( ) sep = `, ` ) } ( src~field ) AS name   (an alias is required on every aggregate)| ).
+    add( `  *                         single table or entity only` ).
+    add( `Write a space inside the brackets of aggregates: COUNT( * ), MAX( x ). Duplicate column names get` ).
+    add( `_2, _3 ... "src.field" is accepted and converted to src~field outside quotes.` ).
+    add( `` ).
+    add( `FROM EXAMPLES` ).
+    add( `  febep` ).
+    add( `  reguh AS r LEFT OUTER JOIN bnk_batch_item AS b ON b~laufd = r~laufd AND b~laufi = r~laufi` ).
+    add( `  zr_cdsv_i_cashposapitem( p_date = '20261112' ) AS a` ).
+    add( `CDS entity parameters: no blank between the entity name and "(", blanks inside the brackets,` ).
+    add( `parameter values as quoted literals. Joins and subqueries in WHERE are allowed.` ).
+    add( `` ).
+    add( `RULES (the runner checks the whole file first; if anything fails NOTHING runs)` ).
+    add( `1. Keywords. These words are refused anywhere in the clauses, as whole words in any case, outside` ).
+    add( `   quoted literals (a column such as UPDKZ or CREATED_BY is fine, a literal 'DELETE' is fine):` ).
+    add_words( iv_label = `   ` it_words = lcl_runner=>dml_words( ) ).
+    add_words( iv_label = `   also refused: ` it_words = lcl_runner=>other_words( ) ).
+    add( `   (the runner writes its own INTO, and WITH / CTEs are not allowed; FOR UPDATE is refused through UPDATE)` ).
+    add( `2. Native or HANA SQL is refused. Write ABAP SQL only. Refused words: `
+         && concat_lines_of( table = lcl_runner=>native_words( ) sep = `, ` ) ).
+    add( `   Refused characters outside quoted literals: `
+         && concat_lines_of( table = lcl_runner=>native_chars( ) sep = ` ` ) ).
+    add( `   so: no double-quoted names, no || (ABAP SQL concatenation is &&), no schema.table names, no TOP / LIMIT.` ).
+    add( `   A number with decimals must be written as a quoted literal. An unclosed quote is refused.` ).
+    add( `3. A semicolon anywhere (also inside a literal) is refused.` ).
+    add( `4. The runner builds the SELECT itself from the tags, so the file never holds a statement of its own.` ).
+    add( `   Text that belongs to no tag is refused, and so is an unknown tag such as #NOTE. Comments and the` ).
+    add( `   #TITLE text are not scanned.` ).
+    add( |5. Every query that passes 1-4 is resolved and syntax checked by this system's ABAP compiler (release { sy-saprl }).| ).
+    add( `   Unknown tables or fields, no display authorization, or anything that is not valid ABAP SQL for this` ).
+    add( `   release refuses the whole file, with the compiler message for each failing query.` ).
+    add( `   Use plain ABAP SQL: comma separated field lists, quoted literals, <> and = comparisons, IS NULL.` ).
+    add( `` ).
+    add( `EXAMPLE (one valid block)` ).
+    add( |#{ lcl_runner=>c_tag_id } Q01| ).
+    add( |#{ lcl_runner=>c_tag_title } Statements per account and date| ).
+    add( |#{ lcl_runner=>c_tag_from } febko| ).
+    add( |#{ lcl_runner=>c_tag_fields } hktid, azdat, COUNT( * ) AS stmts| ).
+    add( |#{ lcl_runner=>c_tag_where } hbkid = 'JPM01' AND azdat >= '20261101'| ).
+    add( |#{ lcl_runner=>c_tag_groupby } hktid, azdat| ).
+    add( |#{ lcl_runner=>c_tag_orderby } hktid, azdat| ).
+    add( |#{ lcl_runner=>c_tag_maxrows } 200| ).
+    add( |#{ lcl_runner=>c_tag_end }| ).
+    add( `` ).
+    add( `FIELD LISTS` ).
+    DATA(lv_names) = 0.
+    LOOP AT it_names INTO DATA(lv_name).
+      DATA(lv_upper) = to_upper( condense( lv_name ) ).
+      IF lv_upper IS NOT INITIAL.
+        lv_names += 1.
+        add_entity( lv_upper ).
+      ENDIF.
+    ENDLOOP.
+    IF lv_names = 0.
+      add( `No table or CDS entity names were requested.` ).
+    ELSE.
+      add( `Only metadata was read to write this list; no data rows were read. If a CDS entity has parameters,` ).
+      add( `its FROM needs them: name( p_name = 'value' ).` ).
+    ENDIF.
+    rt_lines = mt_out.
+  ENDMETHOD.
+
+  METHOD add.
+    APPEND iv_line TO mt_out.
+  ENDMETHOD.
+
+  METHOD add_words.
+    add( |{ iv_label }{ concat_lines_of( table = it_words sep = `, ` ) }| ).
+  ENDMETHOD.
+
+  METHOD add_entity.
+    DATA(lv_auth) = lcl_runner=>check_auth( iv_name ).
+    IF lv_auth IS NOT INITIAL.
+      add( |{ iv_name }: NOT AVAILABLE - { lv_auth }| ).
+      add( `` ).
+      RETURN.
+    ENDIF.
+
+    DATA(lt_fields) = ddic_fields( iv_name ).
+    IF lt_fields IS INITIAL.
+      add( |{ iv_name }: NOT FOUND - not a known table, view or CDS entity, or no fields could be read| ).
+      add( `` ).
+      RETURN.
+    ENDIF.
+
+    DATA(lv_kind) = kind_text( iv_name ).
+    DATA(lv_count) = lines( lt_fields ).
+    add( |{ iv_name } ({ lv_kind }), { lv_count } fields| ).
+    add( |  { `FIELD` WIDTH = 32 }{ `TYPE(LENGTH,DECIMALS)` WIDTH = 22 }{ `KEY` WIDTH = 5 }DESCRIPTION| ).
+    LOOP AT lt_fields INTO DATA(ls_field).
+      add( |  { ls_field-name WIDTH = 32 }{ ls_field-type WIDTH = 22 }{ ls_field-keyfld WIDTH = 5 }{ ls_field-text }| ).
+    ENDLOOP.
+    add( `` ).
+  ENDMETHOD.
+
+  METHOD kind_text.
+    DATA lv_tab   TYPE tabname.
+    DATA lv_class TYPE dd02l-tabclass.
+
+    lv_tab = iv_name.
+    SELECT SINGLE tabclass FROM dd02l
+      WHERE tabname = @lv_tab AND as4local = 'A'
+      INTO @lv_class.
+    IF sy-subrc <> 0.
+      rv_kind = `CDS entity`.
+      RETURN.
+    ENDIF.
+    CASE lv_class.
+      WHEN 'TRANSP' OR 'CLUSTER' OR 'POOL'.
+        rv_kind = `table`.
+      WHEN 'VIEW'.
+        rv_kind = `view`.
+      WHEN OTHERS.
+        rv_kind = `DDIC object`.
+    ENDCASE.
+  ENDMETHOD.
+
+  METHOD ddic_fields.
+    DATA lt_dfies TYPE STANDARD TABLE OF dfies WITH EMPTY KEY.
+    DATA lo_type  TYPE REF TO cl_abap_typedescr.
+    DATA lv_tab   TYPE ddobjname.
+    DATA lv_text  TYPE string.
+    DATA lv_type  TYPE string.
+
+    lv_tab = iv_name.
+    CALL FUNCTION 'DDIF_FIELDINFO_GET'
+      EXPORTING
+        tabname        = lv_tab
+        langu          = sy-langu
+      TABLES
+        dfies_tab      = lt_dfies
+      EXCEPTIONS
+        not_found      = 1
+        internal_error = 2
+        OTHERS         = 3.
+    IF sy-subrc = 0.
+      LOOP AT lt_dfies INTO DATA(ls_dfies).
+        IF ls_dfies-fieldname(1) = '.'.
+          CONTINUE.
+        ENDIF.
+        DATA(lv_len) = CONV i( ls_dfies-leng ).
+        DATA(lv_dec) = CONV i( ls_dfies-decimals ).
+        lv_text = ls_dfies-fieldtext.
+        IF lv_text IS INITIAL.
+          lv_text = ls_dfies-scrtext_m.
+        ENDIF.
+        lv_type = |{ ls_dfies-datatype }({ lv_len })|.
+        IF lv_dec > 0.
+          lv_type = |{ ls_dfies-datatype }({ lv_len },{ lv_dec })|.
+        ENDIF.
+        APPEND VALUE #( name   = ls_dfies-fieldname
+                        type   = lv_type
+                        keyfld = COND #( WHEN ls_dfies-keyflag = abap_true THEN `KEY` ELSE `` )
+                        text   = lv_text ) TO rt_fields.
+      ENDLOOP.
+    ENDIF.
+    IF rt_fields IS NOT INITIAL.
+      RETURN.
+    ENDIF.
+
+    " no DDIC field info (for example a CDS view entity): read the structure by RTTI
+    cl_abap_typedescr=>describe_by_name(
+      EXPORTING  p_name         = iv_name
+      RECEIVING  p_descr_ref    = lo_type
+      EXCEPTIONS type_not_found = 1
+                 OTHERS         = 2 ).
+    IF sy-subrc = 0 AND lo_type IS INSTANCE OF cl_abap_structdescr.
+      rtti_fields( EXPORTING io_struct = CAST #( lo_type ) CHANGING ct_fields = rt_fields ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD rtti_fields.
+    LOOP AT io_struct->get_components( ) INTO DATA(ls_comp).
+      IF ls_comp-as_include = abap_true.
+        IF ls_comp-type IS INSTANCE OF cl_abap_structdescr.
+          rtti_fields( EXPORTING io_struct = CAST #( ls_comp-type ) CHANGING ct_fields = ct_fields ).
+        ENDIF.
+      ELSE.
+        DATA(lv_kind) = ls_comp-type->type_kind.
+        DATA(lv_len)  = ls_comp-type->length.
+        DATA(lv_dec)  = ls_comp-type->decimals.
+        DATA(lv_rel)  = ls_comp-type->get_relative_name( ).
+        DATA(lv_type) = |{ lv_kind }({ lv_len })|.
+        IF lv_dec > 0.
+          lv_type = |{ lv_kind }({ lv_len },{ lv_dec })|.
+        ENDIF.
+        APPEND VALUE #( name = ls_comp-name type = lv_type text = lv_rel ) TO ct_fields.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+ENDCLASS.
+
 AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_in.
   gv_file = lcl_runner=>f4_open( ).
   IF gv_file IS NOT INITIAL.
@@ -1341,12 +1707,54 @@ AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_out.
     p_out = gv_file.
   ENDIF.
 
+AT SELECTION-SCREEN OUTPUT.
+  LOOP AT SCREEN.
+    screen-active = COND i( WHEN screen-group1 = 'RUN' AND p_exp = abap_true THEN 0
+                            WHEN screen-group1 = 'EXP' AND p_run = abap_true THEN 0
+                            ELSE 1 ).
+    MODIFY SCREEN.
+  ENDLOOP.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_gout.
+  gv_file = lcl_runner=>f4_save( iv_name = `zfi_sql_runner_format_guide.txt` ).
+  IF gv_file IS NOT INITIAL.
+    p_gout = gv_file.
+  ENDIF.
+
 AT SELECTION-SCREEN.
   IF p_cap < 1.
     MESSAGE TEXT-e03 TYPE 'E'.
   ENDIF.
 
 START-OF-SELECTION.
+  IF p_exp = abap_true.
+    DATA(lt_names) = VALUE string_table( FOR ls_nam IN s_nam[] WHERE ( sign = 'I' ) ( CONV string( ls_nam-low ) ) ).
+    DATA(lo_guide) = NEW lcl_guide( ).
+    DATA(lt_guide) = lo_guide->build( iv_cap = p_cap it_names = lt_names ).
+    gv_file = p_gout.
+    IF gv_file IS INITIAL.
+      gv_file = lcl_runner=>f4_save( iv_name = `zfi_sql_runner_format_guide.txt` ).
+    ENDIF.
+    DATA(lv_ok) = abap_false.
+    IF gv_file IS NOT INITIAL.
+      lv_ok = lcl_runner=>write_file( iv_file = gv_file it_lines = lt_guide ).
+    ENDIF.
+    IF lv_ok = abap_true.
+      WRITE / |{ TEXT-m02 } { gv_file }|.
+    ELSE.
+      WRITE / TEXT-e18.
+      ULINE.
+      LOOP AT lt_guide INTO gv_line.
+        WRITE / gv_line.
+      ENDLOOP.
+    ENDIF.
+    RETURN.
+  ENDIF.
+
+  IF p_in IS INITIAL.
+    MESSAGE TEXT-e17 TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
   gt_input = lcl_runner=>upload( CONV #( p_in ) ).
   IF gt_input IS INITIAL.
     MESSAGE TEXT-e01 TYPE 'S' DISPLAY LIKE 'E'.

@@ -25,6 +25,18 @@
     </item>
     <item>
      <ID>I</ID>
+     <KEY>B03</KEY>
+     <ENTRY>Mode</ENTRY>
+     <LENGTH>20</LENGTH>
+    </item>
+    <item>
+     <ID>I</ID>
+     <KEY>B04</KEY>
+     <ENTRY>AI format guide</ENTRY>
+     <LENGTH>20</LENGTH>
+    </item>
+    <item>
+     <ID>I</ID>
      <KEY>E01</KEY>
      <ENTRY>Input file could not be read or is empty</ENTRY>
      <LENGTH>60</LENGTH>
@@ -121,6 +133,18 @@
     </item>
     <item>
      <ID>I</ID>
+     <KEY>E17</KEY>
+     <ENTRY>Select an input file for Run queries</ENTRY>
+     <LENGTH>60</LENGTH>
+    </item>
+    <item>
+     <ID>I</ID>
+     <KEY>E18</KEY>
+     <ENTRY>Guide file not written, the guide is shown below</ENTRY>
+     <LENGTH>60</LENGTH>
+    </item>
+    <item>
+     <ID>I</ID>
      <KEY>H01</KEY>
      <ENTRY>ZFI_SQL_RUNNER results</ENTRY>
      <LENGTH>40</LENGTH>
@@ -135,6 +159,12 @@
      <ID>I</ID>
      <KEY>M01</KEY>
      <ENTRY>Result file written:</ENTRY>
+     <LENGTH>40</LENGTH>
+    </item>
+    <item>
+     <ID>I</ID>
+     <KEY>M02</KEY>
+     <ENTRY>Format guide written:</ENTRY>
      <LENGTH>40</LENGTH>
     </item>
     <item>
@@ -156,6 +186,18 @@
     </item>
     <item>
      <ID>S</ID>
+     <KEY>P_EXP</KEY>
+     <ENTRY>Export AI format guide</ENTRY>
+     <LENGTH>30</LENGTH>
+    </item>
+    <item>
+     <ID>S</ID>
+     <KEY>P_GOUT</KEY>
+     <ENTRY>Guide file path</ENTRY>
+     <LENGTH>23</LENGTH>
+    </item>
+    <item>
+     <ID>S</ID>
      <KEY>P_IN</KEY>
      <ENTRY>Query input file</ENTRY>
      <LENGTH>24</LENGTH>
@@ -165,6 +207,18 @@
      <KEY>P_OUT</KEY>
      <ENTRY>Result file path</ENTRY>
      <LENGTH>24</LENGTH>
+    </item>
+    <item>
+     <ID>S</ID>
+     <KEY>P_RUN</KEY>
+     <ENTRY>Run queries</ENTRY>
+     <LENGTH>19</LENGTH>
+    </item>
+    <item>
+     <ID>S</ID>
+     <KEY>S_NAM</KEY>
+     <ENTRY>Table / CDS names (fields)</ENTRY>
+     <LENGTH>34</LENGTH>
     </item>
    </TPOOL>
   </asx:values>

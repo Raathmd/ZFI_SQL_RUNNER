@@ -10,7 +10,7 @@ INSTALL (DA1 client 100)
 6. Release the transport and import it into TA1.
 
 RUN (TA1 client 100)
-1. SE38 > ZFI_SQL_RUNNER > F8.
+1. SE38 > ZFI_SQL_RUNNER > F8. Mode: Run queries (default).
 2. Query input file: F4 and pick the input .txt file from your PC.
 3. Max rows cap per query: default 5000 (a hard cap on #MAXROWS).
 4. Download result file: on by default. Result file path: F4 to choose, or leave
@@ -32,7 +32,8 @@ A file holds one or more blocks. Tags start with # in column 1 (leading blanks a
   #ORDERBY <list>   optional, comma separated
   #MAXROWS <n>      default 500, capped by the selection-screen value
   #END              ends the block
-  #* ...            comment line (#* or #-- ; an unknown word tag such as #NOTE is refused)
+  #* ...            comment line (#*, #-- or # followed by a blank; # directly followed by a
+                    letter must be a tag above, an unknown one such as #NOTE is refused)
 Any line that does not start with # continues the previous tag, so long FROM,
 FIELDS and WHERE clauses can span several lines. Blank lines are ignored.
 
@@ -81,6 +82,17 @@ REFUSED for each query that failed, with the reasons, and NOT RUN for the rest.
 Every database table in FROM (and in subqueries in WHERE/HAVING) needs display
 authorization (S_TABU_NAM, or S_TABU_DIS for its authorization group). CDS
 entities are checked by their access control (DCL) instead.
+
+AI FORMAT GUIDE (hand the format and rules to an AI)
+1. SE38 > ZFI_SQL_RUNNER > F8. Choose "Export AI format guide" (the input file is not needed).
+2. Optional: "Table / CDS names (fields)": names whose field lists go into the guide
+   (field name, type(length,decimals), key flag, description). Only DDIC metadata is read,
+   no data rows. A name without display authority, or an unknown name, is noted in the guide.
+3. "Guide file path": F4, or leave empty and the program asks. The file is UTF-8 text.
+   If no file is chosen, the guide is shown on the list instead.
+4. Give the file to an AI, then describe the data you want. The guide tells it to answer with
+   a query file only. The keyword, native-SQL and aggregate lists in the guide come from the
+   same lists the validator uses, so they always match this program version.
 
 RESULT FILE
   #ZFI_SQL_RUNNER  SYSTEM=  CLIENT=  USER=  RUN=  INPUT=  QUERIES=
