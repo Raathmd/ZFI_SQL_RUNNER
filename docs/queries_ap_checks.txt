@@ -1,0 +1,77 @@
+#* ZFI_SQL_RUNNER input - AP checks, cash position CDS (TA1 client 100)
+#* Lines starting with #* are comments. Field names as used in TA1 today.
+
+#ID Q01
+#TITLE FEBEP 2026 lines with payment doc numbers
+#FROM febep
+#FIELDS kukey, esnum, belnr, gjahr
+#WHERE gjahr = '2026' AND belnr >= '2000000000' AND belnr <= '2099999999'
+#GROUPBY
+#ORDERBY kukey, esnum
+#MAXROWS 200
+#END
+
+#ID Q02
+#TITLE REGUH x BKPF on bukrs/belnr - does budat = zaldt pick one fiscal year
+#FROM reguh AS r
+  INNER JOIN bkpf AS p ON p~bukrs = r~zbukr AND p~belnr = r~vblnr
+#FIELDS r~laufd, r~laufi, r~zbukr, r~vblnr, r~zaldt,
+  p~gjahr AS bkpf_gjahr, p~budat AS bkpf_budat
+#WHERE r~zaldt >= '20261001' AND r~xvorl = '' AND r~vblnr <> ''
+#ORDERBY r~zbukr, r~vblnr, r~laufd, r~laufi, p~gjahr
+#MAXROWS 5000
+#END
+
+#ID Q03
+#TITLE REGUH rows for 2000010968 on 27 Oct
+#FROM reguh
+#FIELDS laufd, laufi, zbukr, lifnr, kunnr, empfg, hbkid, hktid, waers, rbetr, rwbtr
+#WHERE vblnr = '2000010968' AND laufd = '20261027'
+#ORDERBY laufi, zbukr
+#MAXROWS 50
+#END
+
+#ID Q04
+#TITLE Payments per run since 1 Oct and how many have a BCM batch
+#FROM reguh AS r
+  LEFT OUTER JOIN bnk_batch_item AS b
+    ON  b~laufd = r~laufd AND b~laufi = r~laufi
+    AND b~zbukr = r~zbukr AND b~vblnr = r~vblnr
+#FIELDS r~laufd, r~laufi, r~zbukr, COUNT(*) AS payments, COUNT( b~batch_no ) AS batched
+#WHERE r~zaldt >= '20261001' AND r~xvorl = '' AND r~vblnr <> ''
+#GROUPBY r~laufd, r~laufi, r~zbukr
+#ORDERBY r~laufd, r~laufi, r~zbukr
+#MAXROWS 2000
+#END
+
+#ID Q05
+#TITLE REGUH payments since 1 Sep that match any FEBEP line on belnr = vblnr
+#FROM reguh AS r
+  INNER JOIN febep AS f ON f~belnr = r~vblnr
+#FIELDS COUNT(*) AS matches
+#WHERE r~zaldt >= '20260901' AND r~xvorl = '' AND r~vblnr <> ''
+#MAXROWS 1
+#END
+
+#ID Q06
+#TITLE REGUV control records for 9 Oct
+#FROM reguv
+#FIELDS laufd, laufi, xvore, xecht
+#WHERE laufd = '20261009'
+#ORDERBY laufi
+#MAXROWS 100
+#END
+
+#* Q07 is a backup for the "batched" column of Q04, in case COUNT( col ) is rejected.
+#ID Q07
+#TITLE Backup for Q04 - batched payments per run (inner join)
+#FROM reguh AS r
+  INNER JOIN bnk_batch_item AS b
+    ON  b~laufd = r~laufd AND b~laufi = r~laufi
+    AND b~zbukr = r~zbukr AND b~vblnr = r~vblnr
+#FIELDS r~laufd, r~laufi, r~zbukr, COUNT(*) AS batched
+#WHERE r~zaldt >= '20261001' AND r~xvorl = '' AND r~vblnr <> ''
+#GROUPBY r~laufd, r~laufi, r~zbukr
+#ORDERBY r~laufd, r~laufi, r~zbukr
+#MAXROWS 2000
+#END

@@ -1,0 +1,23 @@
+# ZFI_SQL_RUNNER
+
+ABAP report `ZFI_SQL_RUNNER` ("SQL runner"). It reads a text file of queries, runs each one as a read-only SELECT (with SE16-style table authorization checks) and lists one line per query. Double-click a line to see its rows in an ALV grid. It can also write all results to one tab-separated UTF-8 file.
+
+The code is in abapGit format (starting folder `/src/`, folder logic PREFIX). The target SAP package is `ZQUERY_RUN`.
+
+## Pull it into package ZQUERY_RUN (abapGit standalone offline repo)
+
+1. Download the ZIP: https://github.com/Raathmd/ZFI_SQL_RUNNER-/archive/refs/heads/main.zip
+2. In abapGit (transaction ZABAPGIT), choose **New Offline**. Use package `ZQUERY_RUN`, and create the package first if it does not exist yet.
+3. Open the new repo, choose **Import ZIP** and pick the downloaded file.
+4. Choose **Pull**, select the transport request when asked, and let it activate.
+5. Run the report with SE38 > ZFI_SQL_RUNNER > F8.
+
+To get a later version, download a fresh ZIP, Import ZIP, then Pull again.
+
+## Contents
+
+- `src/zfi_sql_runner.prog.abap`: the report source
+- `src/zfi_sql_runner.prog.xml`: program attributes, title, text symbols and selection texts
+- `src/package.devc.xml`: package description ("SQL runner")
+- `docs/HOWTO.txt`: input file format and how to run it (its manual install steps are not needed when you pull with abapGit)
+- `docs/queries_ap_checks.txt`: sample query input file (Q01 to Q07)

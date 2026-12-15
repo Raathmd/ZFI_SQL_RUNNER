@@ -1,0 +1,66 @@
+ZFI_SQL_RUNNER - how to install and use
+
+INSTALL (DA1 client 100)
+1. SE38 (or ADT): create executable program ZFI_SQL_RUNNER in your package
+   (for example ZCASHPOS or a tools package), on a workbench transport.
+2. Paste the whole of ZFI_SQL_RUNNER.txt as the source.
+3. Goto > Text elements: create the text symbols and selection texts from TEXTS.txt.
+4. Save and activate (program and text elements). Run the syntax check first.
+5. Optional quick test in DA1 with queries_ap_checks.txt (rows will differ from TA1).
+6. Release the transport and import it into TA1.
+
+RUN (TA1 client 100)
+1. SE38 > ZFI_SQL_RUNNER > F8.
+2. Query input file: F4 and pick the input .txt file from your PC.
+3. Max rows cap per query: default 5000 (a hard cap on #MAXROWS).
+4. Download result file: on by default. Result file path: F4 to choose, or leave
+   empty and the program asks for it after the run.
+5. Execute. The list shows one line per query: ID, status, rows, runtime (ms),
+   title, then any message and the SQL it ran. Double-click a query line to see
+   its rows in an ALV grid.
+6. Send the result file back (it is UTF-8, tab-separated).
+
+INPUT FORMAT
+A file holds one or more blocks. Tags start with # in column 1 (leading blanks allowed).
+  #ID <id>          starts a block (Q01, Q02 ...); if missing, Q<n> is used
+  #TITLE <text>     free text
+  #FROM <source>    table, CDS entity or join, in ABAP SQL syntax
+  #FIELDS <list>    comma separated; default * (single source only)
+  #WHERE <cond>     literals only, no host variables
+  #GROUPBY <list>   optional; filled automatically if FIELDS mixes fields and aggregates
+  #HAVING <cond>    optional
+  #ORDERBY <list>   optional, comma separated
+  #MAXROWS <n>      default 500, capped by the selection-screen value
+  #END              ends the block
+  #* ...            comment line (any unknown tag is treated as a comment)
+Any line that does not start with # continues the previous tag, so long FROM,
+FIELDS and WHERE clauses can span several lines. Blank lines are ignored.
+
+FIELDS items allowed
+  src~field [AS alias]          src is the alias from FROM (or the table name if no alias)
+  field [AS alias]              allowed when the field name is unique across the sources
+  COUNT(*) AS name
+  COUNT( [DISTINCT] src~field ) AS name
+  MAX / MIN( src~field ) AS name     keeps the field's type
+  SUM / AVG( src~field ) AS name     returned as decfloat34
+  *                             single table or entity only
+An alias is required on every aggregate. Duplicate column names get _2, _3 ...
+"src.field" is accepted anywhere and converted to src~field (outside quotes).
+
+FROM examples
+  febep
+  reguh AS r LEFT OUTER JOIN bnk_batch_item AS b ON b~laufd = r~laufd AND b~laufi = r~laufi
+  zr_cdsv_i_cashposapitem( p_date = '20261112' ) AS a
+(CDS parameters: no blank between the entity name and "(", blanks inside the brackets.)
+
+Rules: no semicolons anywhere; SELECT only (the program cannot change data);
+every database table in FROM (and in subqueries in WHERE/HAVING) needs display
+authorization (S_TABU_NAM, or S_TABU_DIS for its authorization group). CDS
+entities are checked by their access control (DCL) instead.
+
+RESULT FILE
+  #ZFI_SQL_RUNNER  SYSTEM=  CLIENT=  USER=  RUN=  INPUT=  QUERIES=
+  #QUERY  <id>  <title>  STATUS=OK|ERROR  ROWS=n  MS=n  MSG=<message>  SQL=<generated SQL>
+  <column header, tab separated>
+  <rows, tab separated; dates as YYYY-MM-DD, amounts like -10000000.00>
+  #END  <id>
