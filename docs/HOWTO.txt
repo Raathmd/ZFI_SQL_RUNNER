@@ -32,7 +32,7 @@ A file holds one or more blocks. Tags start with # in column 1 (leading blanks a
   #ORDERBY <list>   optional, comma separated
   #MAXROWS <n>      default 500, capped by the selection-screen value
   #END              ends the block
-  #* ...            comment line (any unknown tag is treated as a comment)
+  #* ...            comment line (#* or #-- ; an unknown word tag such as #NOTE is refused)
 Any line that does not start with # continues the previous tag, so long FROM,
 FIELDS and WHERE clauses can span several lines. Blank lines are ignored.
 
@@ -53,8 +53,32 @@ FROM examples
   zr_cdsv_i_cashposapitem( p_date = '20261112' ) AS a
 (CDS parameters: no blank between the entity name and "(", blanks inside the brackets.)
 
-Rules: no semicolons anywhere; SELECT only (the program cannot change data);
-every database table in FROM (and in subqueries in WHERE/HAVING) needs display
+Rules: the program is strictly query-only and accepts ABAP SQL only. The whole
+file is checked first. If anything fails, NOTHING is run: the list shows
+REFUSED for each query that failed, with the reasons, and NOT RUN for the rest.
+ 1. Keywords (whole words, outside quoted literals, any case) refused anywhere
+    in #FROM #FIELDS #WHERE #GROUPBY #HAVING #ORDERBY #MAXROWS:
+    INSERT UPDATE DELETE MODIFY MERGE UPSERT REPLACE TRUNCATE DROP CREATE ALTER
+    RENAME GRANT REVOKE COMMIT ROLLBACK CALL EXEC EXECUTE LOCK INTO WITH
+    (FOR UPDATE is caught through UPDATE). INTO is refused because the program
+    writes its own INTO; WITH because CTEs are not allowed in dynamic ABAP SQL.
+    Names such as UPDKZ or CREATED_BY are fine (whole words only).
+ 2. Native / HANA SQL refused: double quotes outside literals, || and |, TOP,
+    LIMIT, ":" and "." outside literals, schema-qualified names (schema.table).
+    A literal such as 'DELETE' in a WHERE is fine. An unclosed quote is refused.
+ 3. A semicolon anywhere (also inside a literal) is refused.
+ 4. The program builds the SELECT itself from the tags, so a file never holds a
+    statement of its own. Text that belongs to no tag (including a raw DELETE ...
+    line) and an unknown word tag such as #NOTE or #DELETE are refused.
+    Comment lines are only "#* ...", "#-- ..." or "# ..." (the character after
+    # is not a letter); they and the #TITLE text are not scanned.
+ 5. Every query that passed 1-4 is then resolved (tables, fields, authority)
+    and its SELECT is syntax-checked by this system's own ABAP compiler
+    (SYNTAX-CHECK on an in-memory copy, never generated or run). The compiler
+    message and its word are shown. Anything that is not valid ABAP SQL for
+    this release fails here. A failed resolve step (unknown field, no display
+    authority) also refuses the file.
+Every database table in FROM (and in subqueries in WHERE/HAVING) needs display
 authorization (S_TABU_NAM, or S_TABU_DIS for its authorization group). CDS
 entities are checked by their access control (DCL) instead.
 

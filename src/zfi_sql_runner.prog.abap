@@ -21,8 +21,10 @@ ENDCLASS.
 
 CLASS lcl_runner DEFINITION FINAL.
   PUBLIC SECTION.
-    CONSTANTS: c_ok    TYPE string VALUE `OK`,
-               c_error TYPE string VALUE `ERROR`.
+    CONSTANTS: c_ok      TYPE string VALUE `OK`,
+               c_error   TYPE string VALUE `ERROR`,
+               c_refused TYPE string VALUE `REFUSED`,
+               c_skipped TYPE string VALUE `NOT RUN`.
     TYPES:
       BEGIN OF ty_query,
         id          TYPE string,
@@ -50,6 +52,7 @@ CLASS lcl_runner DEFINITION FINAL.
       tt_result TYPE STANDARD TABLE OF ty_result WITH EMPTY KEY.
 
     DATA mt_results TYPE tt_result READ-ONLY.
+    DATA mv_refused TYPE abap_bool READ-ONLY.
 
     METHODS run
       IMPORTING it_lines TYPE string_table
@@ -96,10 +99,29 @@ CLASS lcl_runner DEFINITION FINAL.
         name   TYPE string,
         struct TYPE REF TO cl_abap_structdescr,
       END OF ty_entity,
-      tt_entity TYPE STANDARD TABLE OF ty_entity WITH EMPTY KEY.
+      tt_entity TYPE STANDARD TABLE OF ty_entity WITH EMPTY KEY,
+      BEGIN OF ty_issue,
+        qidx TYPE i,
+        text TYPE string,
+      END OF ty_issue,
+      tt_issue TYPE STANDARD TABLE OF ty_issue WITH EMPTY KEY,
+      BEGIN OF ty_prep,
+        from_clause TYPE string,
+        field_list  TYPE string,
+        where_cond  TYPE string,
+        group_by    TYPE string,
+        having_cond TYPE string,
+        order_by    TYPE string,
+        max_rows    TYPE i,
+        sql         TYPE string,
+        columns     TYPE string_table,
+        struct      TYPE REF TO cl_abap_structdescr,
+      END OF ty_prep,
+      tt_prep TYPE STANDARD TABLE OF ty_prep WITH EMPTY KEY.
 
     DATA mt_comp   TYPE tt_comp.
     DATA mt_entity TYPE tt_entity.
+    DATA mt_issue  TYPE tt_issue.
 
     METHODS parse
       IMPORTING it_lines          TYPE string_table
@@ -110,8 +132,32 @@ CLASS lcl_runner DEFINITION FINAL.
       RETURNING VALUE(rv_text) TYPE string.
     METHODS run_query
       IMPORTING is_query         TYPE ty_query
-                iv_cap           TYPE i
+                is_prep          TYPE ty_prep
       RETURNING VALUE(rs_result) TYPE ty_result.
+    METHODS prepare
+      IMPORTING is_query TYPE ty_query
+                iv_cap   TYPE i
+      CHANGING  cs_prep  TYPE ty_prep
+      RAISING   lcx_error.
+    METHODS validate
+      IMPORTING it_queries TYPE tt_query
+                iv_cap     TYPE i
+      EXPORTING et_prep    TYPE tt_prep.
+    METHODS scan
+      IMPORTING iv_index TYPE i
+                iv_where TYPE string
+                iv_text  TYPE string.
+    METHODS add_issue
+      IMPORTING iv_index TYPE i
+                iv_text  TYPE string.
+    METHODS check_syntax
+      IMPORTING is_prep           TYPE ty_prep
+      RETURNING VALUE(rv_message) TYPE string.
+    METHODS split_source
+      IMPORTING iv_text         TYPE string
+      RETURNING VALUE(rt_lines) TYPE string_table.
+    METHODS refuse
+      IMPORTING it_queries TYPE tt_query.
     METHODS build_sql
       IMPORTING iv_fields     TYPE string
                 iv_from       TYPE string
@@ -200,10 +246,22 @@ SELECTION-SCREEN END OF BLOCK b02.
 CLASS lcl_runner IMPLEMENTATION.
 
   METHOD run.
-    CLEAR mt_results.
+    DATA lt_prep TYPE tt_prep.
+
+    CLEAR: mt_results, mt_issue, mv_refused.
     DATA(lt_queries) = parse( it_lines ).
+    " nothing is executed before the whole file has passed validate
+    validate( EXPORTING it_queries = lt_queries
+                        iv_cap     = iv_cap
+              IMPORTING et_prep    = lt_prep ).
+    IF mt_issue IS NOT INITIAL.
+      mv_refused = abap_true.
+      refuse( lt_queries ).
+      RETURN.
+    ENDIF.
     LOOP AT lt_queries INTO DATA(ls_query).
-      DATA(ls_result) = run_query( is_query = ls_query iv_cap = iv_cap ).
+      DATA(lv_idx) = sy-tabix.
+      DATA(ls_result) = run_query( is_query = ls_query is_prep = lt_prep[ lv_idx ] ).
       APPEND ls_result TO mt_results.
     ENDLOOP.
   ENDMETHOD.
@@ -215,10 +273,12 @@ CLASS lcl_runner IMPLEMENTATION.
     DATA lv_value TYPE string.
     DATA lv_open  TYPE abap_bool.
     DATA lv_first TYPE abap_bool VALUE abap_true.
+    DATA lv_block TYPE i.
 
     DATA(lv_cr) = substring( val = cl_abap_char_utilities=>cr_lf len = 1 ).
 
     LOOP AT it_lines INTO DATA(lv_line).
+      DATA(lv_no) = sy-tabix.
       IF lv_first = abap_true.
         " strip a byte order mark or other leading noise
         REPLACE FIRST OCCURRENCE OF PCRE `^[^#A-Za-z]+` IN lv_line WITH ``.
@@ -264,7 +324,14 @@ CLASS lcl_runner IMPLEMENTATION.
               WHEN 'MAXROWS'. ls_query-max_rows    = add_text( iv_old = ls_query-max_rows    iv_new = lv_value ).
             ENDCASE.
           WHEN OTHERS.
-            " comment line such as #* or #--
+            " comment line such as #* or #-- ; an unknown word tag is refused
+            IF lv_raw IS NOT INITIAL.
+              DATA(lv_head) = substring( val = lv_tag len = 1 ).
+              IF lv_head CA sy-abcde.
+                lv_block = COND i( WHEN lv_open = abap_true THEN lines( rt_queries ) + 1 ELSE 0 ).
+                add_issue( iv_index = lv_block iv_text = |#{ lv_raw } [{ TEXT-e08 }]| ).
+              ENDIF.
+            ENDIF.
             CLEAR lv_tag.
         ENDCASE.
       ELSEIF lv_open = abap_true AND lv_tag IS NOT INITIAL.
@@ -279,6 +346,11 @@ CLASS lcl_runner IMPLEMENTATION.
           WHEN 'ORDERBY'. ls_query-order_by    = add_text( iv_old = ls_query-order_by    iv_new = lv_line ).
           WHEN 'MAXROWS'. ls_query-max_rows    = add_text( iv_old = ls_query-max_rows    iv_new = lv_line ).
         ENDCASE.
+      ELSE.
+        " text that belongs to no tag is never run and never ignored
+        lv_block = COND i( WHEN lv_open = abap_true THEN lines( rt_queries ) + 1 ELSE 0 ).
+        add_issue( iv_index = lv_block iv_text = |{ TEXT-e09 } [{ TEXT-e12 } { lv_no }]| ).
+        scan( iv_index = lv_block iv_where = |{ TEXT-e12 } { lv_no }| iv_text = lv_line ).
       ENDIF.
     ENDLOOP.
     IF lv_open = abap_true.
@@ -301,105 +373,33 @@ CLASS lcl_runner IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD run_query.
-    DATA lt_cols       TYPE tt_col.
-    DATA lo_struct     TYPE REF TO cl_abap_structdescr.
-    DATA lx_any        TYPE REF TO cx_root.
-    DATA lv_sql_fields TYPE string.
-    DATA lv_t0         TYPE i.
-    DATA lv_t1         TYPE i.
+    DATA lx_any TYPE REF TO cx_root.
+    DATA lv_t0  TYPE i.
+    DATA lv_t1  TYPE i.
     FIELD-SYMBOLS <lt_data> TYPE STANDARD TABLE.
 
-    rs_result-id     = is_query-id.
-    rs_result-title  = clean( is_query-title ).
-    rs_result-status = c_error.
+    rs_result-id      = is_query-id.
+    rs_result-title   = clean( is_query-title ).
+    rs_result-sql     = is_prep-sql.
+    rs_result-columns = is_prep-columns.
+    rs_result-status  = c_error.
+
+    DATA(lv_from)   = is_prep-from_clause.
+    DATA(lv_fields) = is_prep-field_list.
+    DATA(lv_where)  = is_prep-where_cond.
+    DATA(lv_group)  = is_prep-group_by.
+    DATA(lv_having) = is_prep-having_cond.
+    DATA(lv_order)  = is_prep-order_by.
+    DATA(lv_max)    = is_prep-max_rows.
 
     TRY.
-        DATA(lv_from)   = normalize( is_query-from_clause ).
-        DATA(lv_fields) = normalize( is_query-field_list ).
-        DATA(lv_where)  = normalize( is_query-where_cond ).
-        DATA(lv_group)  = normalize( is_query-group_by ).
-        DATA(lv_having) = normalize( is_query-having_cond ).
-        DATA(lv_order)  = normalize( is_query-order_by ).
-        IF lv_fields IS INITIAL.
-          lv_fields = `*`.
-        ENDIF.
-
-        DATA(lv_max) = 500.
-        DATA(lv_max_txt) = condense( val = is_query-max_rows ).
-        IF lv_max_txt IS NOT INITIAL.
-          IF lv_max_txt CO '0123456789'.
-            lv_max = lv_max_txt.
-          ELSE.
-            RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = |#MAXROWS "{ lv_max_txt }" is not a whole number|.
-          ENDIF.
-        ENDIF.
-        IF lv_max < 1 OR lv_max > iv_cap.
-          lv_max = iv_cap.
-        ENDIF.
-
-        rs_result-sql = build_sql( iv_fields = lv_fields iv_from = lv_from iv_where = lv_where
-                                   iv_group = lv_group iv_having = lv_having iv_order = lv_order iv_max = lv_max ).
-
-        IF |{ is_query-from_clause }{ is_query-field_list }{ is_query-where_cond }{ is_query-group_by }{ is_query-having_cond }{ is_query-order_by }| CS ';'.
-          RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = `Semicolons are not allowed in a query`.
-        ENDIF.
-        IF lv_from IS INITIAL.
-          RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = `#FROM is empty`.
-        ENDIF.
-
-        " sources and authority (FROM plus any subqueries in WHERE / HAVING)
-        DATA(lt_sources) = parse_sources( |FROM { lv_from }| ).
-        IF lt_sources IS INITIAL.
-          RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = `No table or CDS entity found in #FROM`.
-        ENDIF.
-        DATA(lt_check) = lt_sources.
-        DATA(lt_sub) = parse_sources( |{ lv_where } { lv_having }| ).
-        APPEND LINES OF lt_sub TO lt_check.
-        LOOP AT lt_check INTO DATA(ls_check).
-          DATA(lv_auth) = check_auth( ls_check-name ).
-          IF lv_auth IS NOT INITIAL.
-            RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = lv_auth.
-          ENDIF.
-        ENDLOOP.
-
-        " result row type
-        DATA(lt_items) = split_list( lv_fields ).
-        IF lines( lt_items ) = 1 AND VALUE string( lt_items[ 1 ] OPTIONAL ) = `*`.
-          IF lines( lt_sources ) <> 1.
-            RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = `* is only supported for a single table or entity; list the fields for joins`.
-          ENDIF.
-          DATA(lv_entity) = lt_sources[ 1 ]-name.
-          lo_struct = get_entity( lv_entity ).
-          rs_result-columns = VALUE #( FOR comp IN mt_comp WHERE ( entity = lv_entity ) ( comp-name ) ).
-          lv_sql_fields = `*`.
-        ELSE.
-          LOOP AT lt_items INTO DATA(lv_item).
-            parse_item( EXPORTING iv_item = lv_item it_sources = lt_sources CHANGING ct_cols = lt_cols ).
-          ENDLOOP.
-          DATA(lt_components) = VALUE abap_component_tab( FOR col1 IN lt_cols ( name = col1-name type = col1-type ) ).
-          lo_struct = cl_abap_structdescr=>get( lt_components ).
-          rs_result-columns = VALUE #( FOR col2 IN lt_cols ( col2-name ) ).
-          DATA(lt_select) = VALUE string_table( FOR col3 IN lt_cols ( |{ col3-expr } AS { col3-name }| ) ).
-          lv_sql_fields = concat_lines_of( table = lt_select sep = `, ` ).
-          " aggregates mixed with plain fields need GROUP BY
-          IF lv_group IS INITIAL
-             AND line_exists( lt_cols[ is_agg = abap_true ] )
-             AND line_exists( lt_cols[ is_agg = abap_false ] ).
-            DATA(lt_group) = VALUE string_table( FOR col4 IN lt_cols WHERE ( is_agg = abap_false ) ( col4-expr ) ).
-            lv_group = concat_lines_of( table = lt_group sep = `, ` ).
-          ENDIF.
-        ENDIF.
-
-        rs_result-sql = build_sql( iv_fields = lv_sql_fields iv_from = lv_from iv_where = lv_where
-                                   iv_group = lv_group iv_having = lv_having iv_order = lv_order iv_max = lv_max ).
-
-        DATA(lo_table) = cl_abap_tabledescr=>get( p_line_type = lo_struct ).
+        DATA(lo_table) = cl_abap_tabledescr=>get( p_line_type = is_prep-struct ).
         CREATE DATA rs_result-result_ref TYPE HANDLE lo_table.
         ASSIGN rs_result-result_ref->* TO <lt_data>.
 
         GET RUN TIME FIELD lv_t0.
         SELECT FROM (lv_from)
-          FIELDS (lv_sql_fields)
+          FIELDS (lv_fields)
           WHERE (lv_where)
           GROUP BY (lv_group)
           HAVING (lv_having)
@@ -427,6 +427,309 @@ CLASS lcl_runner IMPLEMENTATION.
     IF rs_result-status = c_error.
       CLEAR: rs_result-result_ref, rs_result-rows.
     ENDIF.
+  ENDMETHOD.
+
+  METHOD prepare.
+    DATA lt_cols       TYPE tt_col.
+    DATA lo_struct     TYPE REF TO cl_abap_structdescr.
+    DATA lv_sql_fields TYPE string.
+
+    DATA(lv_from)   = normalize( is_query-from_clause ).
+    DATA(lv_fields) = normalize( is_query-field_list ).
+    DATA(lv_where)  = normalize( is_query-where_cond ).
+    DATA(lv_group)  = normalize( is_query-group_by ).
+    DATA(lv_having) = normalize( is_query-having_cond ).
+    DATA(lv_order)  = normalize( is_query-order_by ).
+    IF lv_fields IS INITIAL.
+      lv_fields = `*`.
+    ENDIF.
+
+    DATA(lv_max) = 500.
+    DATA(lv_max_txt) = condense( val = is_query-max_rows ).
+    IF lv_max_txt IS NOT INITIAL.
+      IF lv_max_txt CO '0123456789'.
+        lv_max = lv_max_txt.
+      ELSE.
+        RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = |#MAXROWS "{ lv_max_txt }" is not a whole number|.
+      ENDIF.
+    ENDIF.
+    IF lv_max < 1 OR lv_max > iv_cap.
+      lv_max = iv_cap.
+    ENDIF.
+
+    cs_prep-sql = build_sql( iv_fields = lv_fields iv_from = lv_from iv_where = lv_where
+                             iv_group = lv_group iv_having = lv_having iv_order = lv_order iv_max = lv_max ).
+
+    IF lv_from IS INITIAL.
+      RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = `#FROM is empty`.
+    ENDIF.
+
+    " sources and authority (FROM plus any subqueries in WHERE / HAVING)
+    DATA(lt_sources) = parse_sources( |FROM { lv_from }| ).
+    IF lt_sources IS INITIAL.
+      RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = `No table or CDS entity found in #FROM`.
+    ENDIF.
+    DATA(lt_check) = lt_sources.
+    DATA(lt_sub) = parse_sources( |{ lv_where } { lv_having }| ).
+    APPEND LINES OF lt_sub TO lt_check.
+    LOOP AT lt_check INTO DATA(ls_check).
+      IF ls_check-name CS `~`.
+        RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = |{ TEXT-e15 } { ls_check-name }|.
+      ENDIF.
+      DATA(lv_auth) = check_auth( ls_check-name ).
+      IF lv_auth IS NOT INITIAL.
+        RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = lv_auth.
+      ENDIF.
+    ENDLOOP.
+
+    " result row type
+    DATA(lt_items) = split_list( lv_fields ).
+    IF lines( lt_items ) = 1 AND VALUE string( lt_items[ 1 ] OPTIONAL ) = `*`.
+      IF lines( lt_sources ) <> 1.
+        RAISE EXCEPTION TYPE lcx_error EXPORTING iv_text = `* is only supported for a single table or entity; list the fields for joins`.
+      ENDIF.
+      DATA(lv_entity) = lt_sources[ 1 ]-name.
+      lo_struct = get_entity( lv_entity ).
+      cs_prep-columns = VALUE #( FOR comp IN mt_comp WHERE ( entity = lv_entity ) ( comp-name ) ).
+      lv_sql_fields = `*`.
+    ELSE.
+      LOOP AT lt_items INTO DATA(lv_item).
+        parse_item( EXPORTING iv_item = lv_item it_sources = lt_sources CHANGING ct_cols = lt_cols ).
+      ENDLOOP.
+      DATA(lt_components) = VALUE abap_component_tab( FOR col1 IN lt_cols ( name = col1-name type = col1-type ) ).
+      lo_struct = cl_abap_structdescr=>get( lt_components ).
+      cs_prep-columns = VALUE #( FOR col2 IN lt_cols ( col2-name ) ).
+      DATA(lt_select) = VALUE string_table( FOR col3 IN lt_cols ( |{ col3-expr } AS { col3-name }| ) ).
+      lv_sql_fields = concat_lines_of( table = lt_select sep = `, ` ).
+      " aggregates mixed with plain fields need GROUP BY
+      IF lv_group IS INITIAL
+         AND line_exists( lt_cols[ is_agg = abap_true ] )
+         AND line_exists( lt_cols[ is_agg = abap_false ] ).
+        DATA(lt_group) = VALUE string_table( FOR col4 IN lt_cols WHERE ( is_agg = abap_false ) ( col4-expr ) ).
+        lv_group = concat_lines_of( table = lt_group sep = `, ` ).
+      ENDIF.
+    ENDIF.
+
+    cs_prep-sql = build_sql( iv_fields = lv_sql_fields iv_from = lv_from iv_where = lv_where
+                             iv_group = lv_group iv_having = lv_having iv_order = lv_order iv_max = lv_max ).
+    cs_prep-from_clause = lv_from.
+    cs_prep-field_list  = lv_sql_fields.
+    cs_prep-where_cond  = lv_where.
+    cs_prep-group_by    = lv_group.
+    cs_prep-having_cond = lv_having.
+    cs_prep-order_by    = lv_order.
+    cs_prep-max_rows    = lv_max.
+    cs_prep-struct      = lo_struct.
+  ENDMETHOD.
+
+  METHOD validate.
+    DATA ls_prep TYPE ty_prep.
+    DATA lx_any  TYPE REF TO cx_root.
+
+    LOOP AT it_queries INTO DATA(ls_query).
+      DATA(lv_idx) = sy-tabix.
+      CLEAR ls_prep.
+      " step 1: keyword and native SQL guard on every clause that reaches the SELECT
+      scan( iv_index = lv_idx iv_where = `FROM`    iv_text = ls_query-from_clause ).
+      scan( iv_index = lv_idx iv_where = `FIELDS`  iv_text = ls_query-field_list ).
+      scan( iv_index = lv_idx iv_where = `WHERE`   iv_text = ls_query-where_cond ).
+      scan( iv_index = lv_idx iv_where = `GROUPBY` iv_text = ls_query-group_by ).
+      scan( iv_index = lv_idx iv_where = `HAVING`  iv_text = ls_query-having_cond ).
+      scan( iv_index = lv_idx iv_where = `ORDERBY` iv_text = ls_query-order_by ).
+      scan( iv_index = lv_idx iv_where = `MAXROWS` iv_text = ls_query-max_rows ).
+      " step 2: only a query that passed step 1 is resolved and syntax checked
+      DATA(lv_clean) = xsdbool( NOT line_exists( mt_issue[ qidx = lv_idx ] ) ).
+      IF lv_clean = abap_true.
+        TRY.
+            prepare( EXPORTING is_query = ls_query iv_cap = iv_cap CHANGING cs_prep = ls_prep ).
+            DATA(lv_msg) = check_syntax( ls_prep ).
+            IF lv_msg IS NOT INITIAL.
+              add_issue( iv_index = lv_idx iv_text = |{ TEXT-e11 } { lv_msg }| ).
+            ENDIF.
+          CATCH cx_root INTO lx_any.
+            add_issue( iv_index = lv_idx iv_text = |{ TEXT-e14 } { err_text( lx_any ) }| ).
+        ENDTRY.
+      ENDIF.
+      APPEND ls_prep TO et_prep.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD scan.
+    DATA lv_quote TYPE string.
+    DATA lv_c     TYPE string.
+    DATA lv_mask  TYPE string.
+    DATA lt_tok   TYPE string_table.
+
+    IF iv_text IS INITIAL.
+      RETURN.
+    ENDIF.
+    DATA(lt_bad) = VALUE string_table(
+      ( `INSERT` ) ( `UPDATE` ) ( `DELETE` ) ( `MODIFY` ) ( `MERGE` ) ( `UPSERT` ) ( `REPLACE` )
+      ( `TRUNCATE` ) ( `DROP` ) ( `CREATE` ) ( `ALTER` ) ( `RENAME` ) ( `GRANT` ) ( `REVOKE` )
+      ( `COMMIT` ) ( `ROLLBACK` ) ( `CALL` ) ( `EXEC` ) ( `EXECUTE` ) ( `LOCK` ) ( `INTO` )
+      ( `WITH` ) ( `LIMIT` ) ( `TOP` ) ).
+
+    IF iv_text CS `;`.
+      add_issue( iv_index = iv_index iv_text = |; [{ iv_where }]| ).
+    ENDIF.
+
+    " literals are blanked out, the rest is scanned
+    DATA(lv_norm) = normalize( iv_text ).
+    DATA(lv_len) = strlen( lv_norm ).
+    DATA(lv_i) = 0.
+    WHILE lv_i < lv_len.
+      lv_c = substring( val = lv_norm off = lv_i len = 1 ).
+      lv_i += 1.
+      IF lv_quote IS NOT INITIAL.
+        IF lv_c = lv_quote.
+          CLEAR lv_quote.
+        ENDIF.
+        lv_c = ` `.
+      ELSEIF lv_c = `'` OR lv_c = '`'.
+        lv_quote = lv_c.
+        lv_c = ` `.
+      ENDIF.
+      lv_mask = lv_mask && lv_c.
+    ENDWHILE.
+    IF lv_quote IS NOT INITIAL.
+      add_issue( iv_index = iv_index iv_text = |{ TEXT-e10 } [{ iv_where }]| ).
+    ENDIF.
+
+    " characters that are native SQL, or that could end or hide an ABAP statement
+    IF lv_mask CS `"`.
+      add_issue( iv_index = iv_index iv_text = |" [{ iv_where }]| ).
+    ENDIF.
+    IF lv_mask CS `||`.
+      add_issue( iv_index = iv_index iv_text = |\|\| [{ iv_where }]| ).
+    ELSEIF lv_mask CS `|`.
+      add_issue( iv_index = iv_index iv_text = |\| [{ iv_where }]| ).
+    ENDIF.
+    IF lv_mask CS `:`.
+      add_issue( iv_index = iv_index iv_text = |: [{ iv_where }]| ).
+    ENDIF.
+    IF lv_mask CS `.`.
+      add_issue( iv_index = iv_index iv_text = |. [{ iv_where }]| ).
+    ENDIF.
+
+    " whole words only, so UPDKZ or CREATED_BY are not hit
+    lv_mask = to_upper( lv_mask ).
+    lv_mask = replace( val = lv_mask pcre = `[^A-Z0-9_/]` with = ` ` occ = 0 ).
+    SPLIT lv_mask AT space INTO TABLE lt_tok.
+    LOOP AT lt_tok INTO DATA(lv_tok) WHERE table_line IS NOT INITIAL.
+      IF line_exists( lt_bad[ table_line = lv_tok ] ).
+        add_issue( iv_index = iv_index iv_text = |{ lv_tok } [{ iv_where }]| ).
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD add_issue.
+    IF NOT line_exists( mt_issue[ qidx = iv_index text = iv_text ] ).
+      APPEND VALUE ty_issue( qidx = iv_index text = iv_text ) TO mt_issue.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD check_syntax.
+    " the compiler of this release checks a copy of the statement in memory
+    " the copy is never generated, stored or submitted, and nothing is read from the database
+    DATA lt_source TYPE string_table.
+    DATA lv_msg    TYPE c LENGTH 240.
+    DATA lv_word   TYPE c LENGTH 240.
+    DATA lv_line   TYPE i.
+    DATA lv_prog   TYPE trdir-name.
+    DATA ls_dir    TYPE trdir.
+
+    DATA(lv_stmt) = |SELECT FROM { is_prep-from_clause } FIELDS { is_prep-field_list }|.
+    IF is_prep-where_cond IS NOT INITIAL.
+      lv_stmt = |{ lv_stmt } WHERE { is_prep-where_cond }|.
+    ENDIF.
+    IF is_prep-group_by IS NOT INITIAL.
+      lv_stmt = |{ lv_stmt } GROUP BY { is_prep-group_by }|.
+    ENDIF.
+    IF is_prep-having_cond IS NOT INITIAL.
+      lv_stmt = |{ lv_stmt } HAVING { is_prep-having_cond }|.
+    ENDIF.
+    IF is_prep-order_by IS NOT INITIAL.
+      lv_stmt = |{ lv_stmt } ORDER BY { is_prep-order_by }|.
+    ENDIF.
+    lv_stmt = lv_stmt && ` INTO TABLE @DATA(lt_chk) UP TO 1 ROWS.`.
+
+    lt_source = VALUE #( ( `REPORT zfi_sql_check.` ) ( `START-OF-SELECTION.` ) ).
+    APPEND LINES OF split_source( lv_stmt ) TO lt_source.
+
+    lv_prog = `ZFI_SQL_CHECK`.
+    ls_dir  = VALUE #( name = lv_prog subc = `1` uccheck = `X` fixpt = `X` ).
+
+    SYNTAX-CHECK FOR lt_source MESSAGE lv_msg LINE lv_line WORD lv_word
+                 PROGRAM lv_prog DIRECTORY ENTRY ls_dir.
+    IF sy-subrc <> 0.
+      DATA(lv_text) = condense( CONV string( lv_msg ) ).
+      DATA(lv_bad)  = condense( CONV string( lv_word ) ).
+      IF lv_text IS INITIAL.
+        lv_text = TEXT-e16.
+      ENDIF.
+      rv_message = lv_text.
+      IF lv_bad IS NOT INITIAL.
+        rv_message = |{ lv_text } [{ TEXT-e13 } { lv_bad }]|.
+      ENDIF.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD split_source.
+    " source lines stay short; a line is only broken at a blank outside a literal
+    DATA lv_quote TYPE string.
+    DATA lv_c     TYPE string.
+    DATA lv_cur   TYPE string.
+
+    DATA(lv_len) = strlen( iv_text ).
+    DATA(lv_i) = 0.
+    WHILE lv_i < lv_len.
+      lv_c = substring( val = iv_text off = lv_i len = 1 ).
+      lv_i += 1.
+      IF lv_quote IS NOT INITIAL.
+        IF lv_c = lv_quote.
+          CLEAR lv_quote.
+        ENDIF.
+      ELSEIF lv_c = `'` OR lv_c = '`'.
+        lv_quote = lv_c.
+      ENDIF.
+      lv_cur = lv_cur && lv_c.
+      DATA(lv_cur_len) = strlen( lv_cur ).
+      IF lv_quote IS INITIAL AND lv_c = ` ` AND lv_cur_len > 100.
+        APPEND |  { lv_cur }| TO rt_lines.
+        CLEAR lv_cur.
+      ENDIF.
+    ENDWHILE.
+    IF lv_cur IS NOT INITIAL.
+      APPEND |  { lv_cur }| TO rt_lines.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD refuse.
+    DATA ls_result TYPE ty_result.
+
+    DATA(lt_file) = VALUE string_table( FOR ls_iss1 IN mt_issue WHERE ( qidx = 0 ) ( ls_iss1-text ) ).
+    IF lt_file IS NOT INITIAL.
+      ls_result-id      = `(file)`.
+      ls_result-status  = c_refused.
+      ls_result-message = |{ TEXT-e06 } { concat_lines_of( table = lt_file sep = ` / ` ) }|.
+      APPEND ls_result TO mt_results.
+    ENDIF.
+
+    LOOP AT it_queries INTO DATA(ls_query).
+      DATA(lv_idx) = sy-tabix.
+      DATA(lt_hit) = VALUE string_table( FOR ls_iss2 IN mt_issue WHERE ( qidx = lv_idx ) ( ls_iss2-text ) ).
+      CLEAR ls_result.
+      ls_result-id    = ls_query-id.
+      ls_result-title = clean( ls_query-title ).
+      IF lt_hit IS INITIAL.
+        ls_result-status  = c_skipped.
+        ls_result-message = TEXT-e07.
+      ELSE.
+        ls_result-status  = c_refused.
+        ls_result-message = |{ TEXT-e06 } { concat_lines_of( table = lt_hit sep = ` / ` ) }|.
+      ENDIF.
+      APPEND ls_result TO mt_results.
+    ENDLOOP.
   ENDMETHOD.
 
   METHOD build_sql.
@@ -1073,6 +1376,11 @@ START-OF-SELECTION.
   WRITE / gv_line.
   FORMAT COLOR OFF.
   WRITE / TEXT-h02.
+  IF go_runner->mv_refused = abap_true.
+    FORMAT COLOR COL_NEGATIVE INTENSIFIED ON.
+    WRITE / TEXT-e05.
+    FORMAT COLOR OFF.
+  ENDIF.
   IF gv_msg IS NOT INITIAL.
     WRITE / gv_msg.
   ENDIF.

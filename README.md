@@ -2,6 +2,8 @@
 
 ABAP report `ZFI_SQL_RUNNER` ("SQL runner"). It reads a text file of queries, runs each one as a read-only SELECT (with SE16-style table authorization checks) and lists one line per query. Double-click a line to see its rows in an ALV grid. It can also write all results to one tab-separated UTF-8 file.
 
+The report is strictly query-only and accepts ABAP SQL only. The whole input file is validated first (keyword and native-SQL guard, then this system's own ABAP syntax check). If any query fails, nothing runs and each failing query is listed with its reasons. The rules are in docs/HOWTO.txt.
+
 The code is in abapGit format (starting folder `/src/`, folder logic PREFIX). The target SAP package is `ZQUERY_RUN`.
 
 ## Pull it into package ZQUERY_RUN (abapGit standalone offline repo)
