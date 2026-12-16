@@ -42,8 +42,8 @@ FIELDS items allowed
   field [AS alias]              allowed when the field name is unique across the sources
   COUNT(*) AS name
   COUNT( [DISTINCT] src~field ) AS name
-  MAX / MIN( src~field ) AS name     keeps the field's type
-  SUM / AVG( src~field ) AS name     returned as decfloat34
+  MAX / MIN / SUM( src~field ) AS name   keeps the field's type (SUM of INT1/INT2 gives INT4)
+  AVG( src~field ) AS name               returned as a float
   *                             single table or entity only
 An alias is required on every aggregate. Duplicate column names get _2, _3 ...
 "src.field" is accepted anywhere and converted to src~field (outside quotes).

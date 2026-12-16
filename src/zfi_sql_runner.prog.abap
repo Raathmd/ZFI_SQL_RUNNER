@@ -1202,8 +1202,15 @@ CLASS lcl_runner IMPLEMENTATION.
         CASE lv_fn.
           WHEN `COUNT`.
             ls_col-type = cl_abap_elemdescr=>get_int8( ).
-          WHEN `SUM` OR `AVG`.
-            ls_col-type = cl_abap_elemdescr=>get_decfloat34( ).
+          WHEN `SUM`.
+            IF lo_type->type_kind = cl_abap_typedescr=>typekind_int1
+            OR lo_type->type_kind = cl_abap_typedescr=>typekind_int2.
+              ls_col-type = cl_abap_elemdescr=>get_i( ).
+            ELSE.
+              ls_col-type = lo_type.
+            ENDIF.
+          WHEN `AVG`.
+            ls_col-type = cl_abap_elemdescr=>get_f( ).
           WHEN OTHERS.
             ls_col-type = lo_type.
         ENDCASE.
