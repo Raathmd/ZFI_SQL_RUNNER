@@ -111,76 +111,90 @@ RESULT FILE
 
 GUIDED INVESTIGATION (DRILL-DOWN FILE)
 This works like a chat where an analyst asks you to run a query, tells you what
-to look at, and picks the next step from what you report, but it runs in one go:
-the AI writes all the steps and the questions in advance, you do the looking
-and choosing in SAP, and only a trail file goes back. Any of the tags below
-makes a file a drill-down file. A file without them runs as before.
+to look at and which rows matter, and goes on from there, but it runs in one
+go: the AI writes all the steps in advance, you look and select in SAP, and
+only a trail file goes back. Any of the tags below makes a file a drill-down
+file. A file without them runs as before.
 
   #QUESTION <text>     once, before the first #ID: what the file investigates
-  #ASK <text>          per step: what to look at and which rows to tick
-  #USES <id>[, <id>]   earlier steps whose ticked rows feed this step
+  #ASK <text>          per step: what to look at, and which rows to select
+                       when a later step uses them
+  #USES <id>[, <id>]   earlier steps whose selected rows feed this step
   #EXPECT ROWS <op> <n> [-> <id>]
                        op is = <> > >= < <=. Checked against the row count and
-                       recorded as MET / NOT MET. With -> <id>, a met rule goes
-                       straight to <id> without the #CHECK question; when the
-                       step has no rows at all it goes on at once.
-  #CHECK <question>    a question about what you see in the grid
+                       shown as MET / NOT MET. With -> <id>, Next goes to <id>
+                       when the rule is met.
+  #CHECK <text>        guidance shown in the grid header: what to judge in
+                       this step. Also the title of the branch list.
   #ANSWER <letter> <text> [-> <id>]
-                       one line per option, letters A to F, unique in the step.
-                       -> <id> leads to that step; no target ends the path.
+                       one line per branch, letters A to F, unique in the
+                       step. -> <id> leads to that step; no target ends the
+                       question with its #CONCLUDE.
   #CONCLUDE <letter> <text>
-                       the AI's conclusion for an answer that ends the path
+                       the AI's conclusion for an answer that ends the question
 The free-text tags allow continuation lines. Step ids: letters, digits and _
 only, unique.
+
+Where Next goes:
+  1. the #EXPECT target, when the rule is met;
+  2. otherwise the #ANSWER branches: one answer (or several with the same
+     target) is taken at once; different branches are offered in one short
+     list, titled with the #CHECK text;
+  3. otherwise the next step in the file.
+After the last step, or on an answer without a target, the question ends: the
+conclusion is shown and you can save the trail file and exit.
 
 Placeholders: <field> IN {<id>.<column>} in #WHERE or #HAVING, outside quotes.
 <column> is an output column of step <id> (its alias, else its field name).
 At run time it stands for the distinct values of that column in the rows you
-ticked in step <id>. They are passed as a typed value list, never pasted into
-the SQL text. At most 100 distinct values and 10 placeholders per step. If no
-row is ticked in <id>, the step does not run and you are asked to tick rows.
+selected in step <id>. They are passed as a typed value list, never pasted
+into the SQL text. At most 100 distinct values and 10 placeholders per step.
+A selection is needed only where a placeholder asks for one: a step without
+placeholders runs on Next with nothing selected. <id> can be any earlier step
+on the path; the rows you selected there are kept and used. If <id> has no
+selected rows, the step does not run and you stay on the grid with a message.
 Every <id> in a placeholder must be in #USES and every #USES step must be used.
 
 Checked before anything runs (the whole file is refused otherwise): targets
-exist and are not the step itself, no loops through #ANSWER / #EXPECT targets,
-a #USES step must lead to the step through those targets, #ANSWER needs a
-#CHECK and a #CHECK needs at least one #ANSWER, #CONCLUDE names an answer
-letter of the same step that has no target. Each statement is syntax-checked
-with every placeholder declared as a range typed like the column it names.
+exist and are not the step itself, no loops (through #ANSWER / #EXPECT
+targets and the next-step-in-file rule), a #USES step must come before the
+step on some path, #CONCLUDE names an answer letter of the same step that has
+no target. Each statement is syntax-checked with every placeholder declared as
+a range typed like the column it names.
 
 Running it
 1. Run the program with the drill-down file as the query input file. The run
-   starts at the one step no target leads to (or offers a step list).
-2. Each step opens in an ALV grid. The header shows the question, the step,
-   what to do (#ASK), the row count, the #EXPECT result and the #CHECK with its
-   answers. Tick rows by clicking the box in the Select column.
-3. Press Back (F3) to leave the grid. A menu offers: Next step (answer the
-   check), Back to the previous step, Step list, Show this step again, Save
-   trail file, Exit.
-4. Next step asks the #CHECK question with the #ANSWER options plus "Other".
-   An answer with a target runs that step; an answer without one shows the
-   AI's conclusion, which you can save and exit with. Other asks for a short
-   note, ends the path and offers the step list.
-5. Back returns to the previous step with your ticked rows kept. Step list runs
-   any step whose #USES steps have ticked rows (or that has no #USES).
-6. Save trail file uses "Result file path" if filled, otherwise asks for a path.
+   starts at the one step nothing leads to (or offers a step list).
+2. Each step opens in an ALV grid. The header starts with what to do, then
+   the question, the step, #ASK, #CHECK, the row count with the #EXPECT
+   result, where Next goes, the executed SQL (first lines) and, for
+   placeholders, the value list reference with the values you selected.
+3. Select rows with the row buttons on the left (Ctrl or Shift for several)
+   when the header asks for it. The toolbar has:
+     Previous (F7)     back to the step before, with your selection kept
+     Next (F8)         run the next step with what you selected
+     Show SQL (Sh+F1)  popup with the full executed statement, the selected
+                       values behind each placeholder and the #ASK / #CHECK
+     Step list (Sh+F2) run any step whose #USES steps have selected rows
+     Save trail (Sh+F4) write the trail file now
+   Back, Exit or Cancel of the grid end the run (you are asked to save).
+4. Save trail uses "Result file path" if filled, otherwise asks for a path.
 
 TRAIL FILE (the only output of a drill-down run; no SAP data values in it)
   #ZFI_SQL_RUNNER_TRAIL  SYSTEM=  CLIENT=  RUN=  INPUT=
   #INFO      No SAP data values: row counts, rule results and answers only
   #QUESTION  <question>
   #PATH      Q01 > Q02 > ...
-  #STEP  <n>  <id>  <title>  VIA=START|ANSWER|AUTO|BACK|LIST
+  #STEP  <n>  <id>  <title>  VIA=START|NEXT|EXPECT|ANSWER|BACK|LIST
   SQL        <statement as written in the file, placeholders not expanded>
   STATUS     OK|ERROR  <message>
   ROWS       <row count>
-  SELECTED   <number of rows ticked>
+  SELECTED   <number of rows selected>
   EXPECT     <rule>  MET|NOT MET
-  ROUTE      AUTO -> <id>
-  CHECK      <question>
-  ANSWER     <letter>  <answer text>  -> <id> | END     (or OTHER)
-  NOTE       <your note, only after Other>
+  CHECK      <check text>
+  ANSWER     <letter>  <answer text>        (only when a branch was picked)
+  NEXT       NEXT|EXPECT|ANSWER|END  -> <id> | END
   #END  <n>
-  #CONCLUSION  <id>  <letter>  <conclusion>   (or NONE)
-Result rows, ticked values and placeholder values are never written. The
-note you type after Other is the only free text in the file.
+  #CONCLUSION  <id>  <letter or END>  <conclusion>   (or NONE)
+Result rows, selected values and placeholder values are never written; they
+are only shown on the screen.
