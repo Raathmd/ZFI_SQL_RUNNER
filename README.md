@@ -1,28 +1,27 @@
-# ZFI_SQL_RUNNER
+# ZABAP_SQL_RUNNER
 
-ABAP report `ZFI_SQL_RUNNER` ("SQL runner"). It reads a text file of queries, runs each one as a read-only SELECT (with SE16-style table authorization checks) and lists one line per query. Double-click a line to see its rows in an ALV grid. It can also write all results to one tab-separated UTF-8 file.
+ABAP report `ZABAP_SQL_RUNNER` ("ABAP SQL runner"): a small paste-and-run tool for one ABAP SQL SELECT. Paste a SELECT from an AI chat (or type it) into the edit box on the selection screen, press Execute (F8), and the rows are shown in an ALV grid. Back (F3) returns to the edit box with the SQL unchanged, so it can be edited and run again. No file selection is needed.
 
-The report is strictly query-only and accepts ABAP SQL only. The whole input file is validated first (keyword and native-SQL guard, then this system's own ABAP syntax check). If any query fails, nothing runs and each failing query is listed with its reasons. The rules are in docs/HOWTO.txt.
+The report is strictly read-only and accepts ABAP SQL only. The pasted text is checked before anything runs: it must be exactly one plain SELECT statement (keyword and character guard, clause check, display authorization for every table, then this system's own ABAP syntax check). If any check fails, nothing runs and the reason is shown. The rules are in docs/HOWTO.txt.
 
-A file can also be a guided investigation ("drill-down" file): the AI writes a question and the steps in advance, each with what to look at, optional branches with conclusions, and placeholders such as `{Q01.<column>}` that carry the rows you select in one step into a later one. The report shows one step at a time in an ALV grid with the executed SQL; you select rows where a later step needs them and press Next (or Previous to go back). It writes only a trail file: the path taken, row counts, selected-row counts, rule results, branches picked and the conclusion, never SAP data values.
+The selection screen has four toolbar buttons: **Paste from clipboard**, **Copy SQL**, **Clear** and **Copy AI guide**. Copy AI guide puts a short ABAP SQL dialect guide on the clipboard, to paste into an AI chat before asking for a query.
 
-The selection screen has a second mode, "Export AI format guide". It writes a UTF-8 text file with the input format, the rules (generated from the same lists the validator uses), an example and, optionally, the field lists of tables or CDS entities you name, so an AI can write query files for the runner.
+The code is in abapGit format (starting folder `/src/`, folder logic PREFIX).
 
-The code is in abapGit format (starting folder `/src/`, folder logic PREFIX). The target SAP package is `ZQUERY_RUN`.
-
-## Pull it into package ZQUERY_RUN (abapGit standalone offline repo)
+## Pull it into SAP (abapGit standalone offline repo)
 
 1. Download the ZIP: https://github.com/Raathmd/ZFI_SQL_RUNNER-/archive/refs/heads/main.zip
-2. In abapGit (transaction ZABAPGIT), choose **New Offline**. Use package `ZQUERY_RUN`, and create the package first if it does not exist yet.
-3. Open the new repo, choose **Import ZIP** and pick the downloaded file.
-4. Choose **Pull**, select the transport request when asked, and let it activate.
-5. Run the report with SE38 > ZFI_SQL_RUNNER > F8.
+2. In abapGit (transaction ZABAPGIT), open the offline repo of the package, choose **Import ZIP** and pick the downloaded file.
+3. Choose **Pull**, select the transport request when asked, and let it activate.
+4. Run the report with SE38 > ZABAP_SQL_RUNNER > F8.
 
 To get a later version, download a fresh ZIP, Import ZIP, then Pull again.
 
+The program was renamed from ZFI_SQL_RUNNER to ZABAP_SQL_RUNNER; the repo file names follow the new name.
+
 ## Contents
 
-- `src/zfi_sql_runner.prog.abap`: the report source
-- `src/zfi_sql_runner.prog.xml`: program attributes, title, GUI status ZDRILL (drill-down toolbar), text symbols and selection texts
-- `src/package.devc.xml`: package description ("SQL runner")
-- `docs/HOWTO.txt`: input file format and how to run it (its manual install steps are not needed when you pull with abapGit)
+- `src/zabap_sql_runner.prog.abap`: the report source
+- `src/zabap_sql_runner.prog.xml`: program attributes, title, text symbols and selection texts
+- `src/package.devc.xml`: package description
+- `docs/HOWTO.txt`: how to use it and what is accepted

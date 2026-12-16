@@ -1,200 +1,65 @@
-ZFI_SQL_RUNNER - how to install and use
+ZABAP_SQL_RUNNER - how to use
 
-INSTALL (DA1 client 100)
-1. SE38 (or ADT): create executable program ZFI_SQL_RUNNER in your package
-   (a tools package), on a workbench transport.
-2. Paste the whole of ZFI_SQL_RUNNER.txt as the source.
-3. Goto > Text elements: create the text symbols and selection texts from TEXTS.txt.
-4. Save and activate (program and text elements). Run the syntax check first.
-5. Optional quick test in DA1 with a small query file of your own.
-6. Release the transport and import it into TA1.
+USE
+1. SE38 > ZABAP_SQL_RUNNER > F8.
+2. Paste one ABAP SQL SELECT into the edit box (Ctrl+V in the box, or the
+   toolbar button "Paste from clipboard"). A single outer markdown code fence
+   (```sql ... ```) around the statement is removed; other text around it is not.
+3. Max rows: default 1000, at most 100000. If the statement has UP TO n ROWS,
+   the smaller of n and Max rows is used. SELECT SINGLE returns one row.
+4. Execute (F8). The result opens in an ALV grid. The header shows the row
+   count, the runtime and the SQL that ran (shortened if long).
+5. Back (F3) returns to the selection screen with the SQL still in the edit box.
 
-RUN (TA1 client 100)
-1. SE38 > ZFI_SQL_RUNNER > F8. Mode: Run queries (default).
-2. Query input file: F4 and pick the input .txt file from your PC.
-3. Max rows cap per query: default 5000 (a hard cap on #MAXROWS).
-4. Download result file: on by default. Result file path: F4 to choose, or leave
-   empty and the program asks for it after the run.
-5. Execute. The list shows one line per query: ID, status, rows, runtime (ms),
-   title, then any message and the SQL it ran. Double-click a query line to see
-   its rows in an ALV grid.
-6. Send the result file back (it is UTF-8, tab-separated).
-A drill-down file (see GUIDED INVESTIGATION below) runs one step at a time
-instead, and writes a trail file rather than a result file.
+Toolbar buttons on the selection screen
+  Paste from clipboard  replaces the edit box content with the clipboard
+  Copy SQL              copies the edit box content to the clipboard
+  Clear                 empties the edit box
+  Copy AI guide         copies a short ABAP SQL guide to the clipboard, to paste
+                        into an AI chat before asking for a query
 
-INPUT FORMAT
-A file holds one or more blocks. Tags start with # in column 1 (leading blanks allowed).
-  #ID <id>          starts a block (Q01, Q02 ...); if missing, Q<n> is used
-  #TITLE <text>     free text
-  #FROM <source>    table, CDS entity or join, in ABAP SQL syntax
-  #FIELDS <list>    comma separated; default * (single source only)
-  #WHERE <cond>     literals only, no host variables
-  #GROUPBY <list>   optional; filled automatically if FIELDS mixes fields and aggregates
-  #HAVING <cond>    optional
-  #ORDERBY <list>   optional, comma separated
-  #MAXROWS <n>      default 500, capped by the selection-screen value
-  #END              ends the block
-  #QUESTION #ASK #USES #EXPECT #CHECK #ANSWER #CONCLUDE
-                    drill-down tags, see GUIDED INVESTIGATION below
-  #* ...            comment line (#*, #-- or # followed by a blank; # directly followed by a
-                    letter must be a tag above, an unknown one such as #NOTE is refused)
-Any line that does not start with # continues the previous tag, so long FROM,
-FIELDS and WHERE clauses can span several lines. Blank lines are ignored.
+ACCEPTED STATEMENT
+  SELECT [SINGLE] [DISTINCT] <fields> FROM <source>
+         [WHERE <cond>] [GROUP BY <fields>] [HAVING <cond>]
+         [ORDER BY <fields>] [UP TO <n> ROWS] [.]
+  or the new syntax: SELECT [DISTINCT] FROM <source> FIELDS <fields> ...
+  Several lines are allowed. One optional period at the end is allowed.
 
 FIELDS items allowed
-  src~field [AS alias]          src is the alias from FROM (or the table name if no alias)
-  field [AS alias]              allowed when the field name is unique across the sources
+  src~field [AS alias]  (src.field is accepted too)
+  field [AS alias]      allowed when the field name is unique across the sources
   COUNT(*) AS name
   COUNT( [DISTINCT] src~field ) AS name
   MAX / MIN / SUM( src~field ) AS name   keeps the field's type (SUM of INT1/INT2 gives INT4)
   AVG( src~field ) AS name               returned as a float
-  *                             single table or entity only
+  *                     single table or view only
 An alias is required on every aggregate. Duplicate column names get _2, _3 ...
-"src.field" is accepted anywhere and converted to src~field (outside quotes).
 
-FROM examples (names and values in <> are placeholders)
-  <table>
-  <table1> AS a LEFT OUTER JOIN <table2> AS b ON b~<key1> = a~<key1> AND b~<key2> = a~<key2>
-  <cds_entity>( <parameter> = '<value>' ) AS c
-(CDS parameters: no blank between the entity name and "(", blanks inside the brackets.)
+FROM
+  a table, view or CDS entity, optionally with AS alias
+  joins: <source1> AS a LEFT OUTER JOIN <source2> AS b ON b~<key> = a~<key>
+  CDS parameters: <cds_entity>( <parameter> = '<value>' )
 
-Rules: the program is strictly query-only and accepts ABAP SQL only. The whole
-file is checked first. If anything fails, NOTHING is run: the list shows
-REFUSED for each query that failed, with the reasons, and NOT RUN for the rest.
- 1. Keywords (whole words, outside quoted literals, any case) refused anywhere
-    in #FROM #FIELDS #WHERE #GROUPBY #HAVING #ORDERBY #MAXROWS:
+CHECKS (if one fails, nothing is run and the reason is shown)
+ 1. Only one statement: a semicolon anywhere (also inside a literal) is refused,
+    and the text must start with SELECT.
+ 2. Keywords refused as whole words outside quoted literals, any case:
     INSERT UPDATE DELETE MODIFY MERGE UPSERT REPLACE TRUNCATE DROP CREATE ALTER
-    RENAME GRANT REVOKE COMMIT ROLLBACK CALL EXEC EXECUTE LOCK INTO WITH
-    (FOR UPDATE is caught through UPDATE). INTO is refused because the program
-    writes its own INTO; WITH because CTEs are not allowed in dynamic ABAP SQL.
-    Names such as UPDKZ or CREATED_BY are fine (whole words only).
- 2. Native / HANA SQL refused: double quotes outside literals, || and |, TOP,
-    LIMIT, ":" and "." outside literals, schema-qualified names (schema.table).
-    A literal such as 'DELETE' in a WHERE is fine. An unclosed quote is refused.
-    Also refused outside literals: @ (host variables) and { } other than a
-    drill-down placeholder <field> IN {<id>.<column>} in #WHERE / #HAVING.
- 3. A semicolon anywhere (also inside a literal) is refused.
- 4. The program builds the SELECT itself from the tags, so a file never holds a
-    statement of its own. Text that belongs to no tag (including a raw DELETE ...
-    line) and an unknown word tag such as #NOTE or #DELETE are refused.
-    Comment lines are only "#* ...", "#-- ..." or "# ..." (the character after
-    # is not a letter); they and the free text of #TITLE, #QUESTION, #ASK,
-    #CHECK, #ANSWER and #CONCLUDE are not scanned. #NEXT and #OUTPUT are not
-    tags and are refused like any unknown tag.
- 5. Every query that passed 1-4 is then resolved (tables, fields, authority)
-    and its SELECT is syntax-checked by this system's own ABAP compiler
-    (SYNTAX-CHECK on an in-memory copy, never generated or run). The compiler
-    message and its word are shown. Anything that is not valid ABAP SQL for
-    this release fails here. A failed resolve step (unknown field, no display
-    authority) also refuses the file.
-Every database table in FROM (and in subqueries in WHERE/HAVING) needs display
-authorization (S_TABU_NAM, or S_TABU_DIS for its authorization group). CDS
-entities are checked by their access control (DCL) instead.
+    RENAME GRANT REVOKE COMMIT ROLLBACK CALL EXEC EXECUTE LOCK INTO APPENDING
+    CONNECTION WITH UNION INTERSECT EXCEPT SPECIFIED (CLIENT SPECIFIED)
+    BYPASSING (BYPASSING BUFFER) PRIVILEGED OFFSET PACKAGE LIMIT TOP.
+    Names such as UPDKZ or CREATED_BY are fine.
+ 3. Characters refused outside quoted literals: " | : . @ { } # and ;
+    So no double-quoted names, no || , no host variables, no decimal point
+    outside quotes (write '1.50'). src.field is converted to src~field first.
+    An unclosed quote is refused.
+ 4. Clauses must be in ABAP SQL order and appear once.
+ 5. Every table in FROM (and in subqueries in WHERE / HAVING) needs display
+    authorization (S_TABU_NAM, or S_TABU_DIS for its authorization group).
+    CDS entities are checked by their access control (DCL) instead.
+ 6. The statement is syntax-checked by this system's own ABAP compiler
+    (SYNTAX-CHECK on an in-memory copy, never generated or run). Unknown
+    tables or fields and anything that is not valid ABAP SQL fail here.
 
-AI FORMAT GUIDE (hand the format and rules to an AI)
-1. SE38 > ZFI_SQL_RUNNER > F8. Choose "Export AI format guide" (the input file is not needed).
-2. Optional: "Table / CDS names (fields)": names whose field lists go into the guide
-   (field name, type(length,decimals), key flag, description). Only DDIC metadata is read,
-   no data rows. A name without display authority, or an unknown name, is noted in the guide.
-3. "Guide file path": F4, or leave empty and the program asks. The file is UTF-8 text.
-   If no file is chosen, the guide is shown on the list instead.
-4. Give the file to an AI, then describe the data you want or the question to investigate.
-   The guide tells it to answer with a query file only, and explains the drill-down format. The keyword, native-SQL and aggregate lists in the guide come from the
-   same lists the validator uses, so they always match this program version.
-
-RESULT FILE
-  #ZFI_SQL_RUNNER  SYSTEM=  CLIENT=  USER=  RUN=  INPUT=  QUERIES=
-  #QUERY  <id>  <title>  STATUS=OK|ERROR  ROWS=n  MS=n  MSG=<message>  SQL=<generated SQL>
-  <column header, tab separated>
-  <rows, tab separated; dates as YYYY-MM-DD, amounts like -10000000.00>
-  #END  <id>
-
-GUIDED INVESTIGATION (DRILL-DOWN FILE)
-This works like a chat where an analyst asks you to run a query, tells you what
-to look at and which rows matter, and goes on from there, but it runs in one
-go: the AI writes all the steps in advance, you look and select in SAP, and
-only a trail file goes back. Any of the tags below makes a file a drill-down
-file. A file without them runs as before.
-
-  #QUESTION <text>     once, before the first #ID: what the file investigates
-  #ASK <text>          per step: what to look at, and which rows to select
-                       when a later step uses them
-  #USES <id>[, <id>]   earlier steps whose selected rows feed this step
-  #EXPECT ROWS <op> <n> [-> <id>]
-                       op is = <> > >= < <=. Checked against the row count and
-                       shown as MET / NOT MET. With -> <id>, Next goes to <id>
-                       when the rule is met.
-  #CHECK <text>        guidance shown in the grid header: what to judge in
-                       this step. Also the title of the branch list.
-  #ANSWER <letter> <text> [-> <id>]
-                       one line per branch, letters A to F, unique in the
-                       step. -> <id> leads to that step; no target ends the
-                       question with its #CONCLUDE.
-  #CONCLUDE <letter> <text>
-                       the AI's conclusion for an answer that ends the question
-The free-text tags allow continuation lines. Step ids: letters, digits and _
-only, unique.
-
-Where Next goes:
-  1. the #EXPECT target, when the rule is met;
-  2. otherwise the #ANSWER branches: one answer (or several with the same
-     target) is taken at once; different branches are offered in one short
-     list, titled with the #CHECK text;
-  3. otherwise the next step in the file.
-After the last step, or on an answer without a target, the question ends: the
-conclusion is shown and you can save the trail file and exit.
-
-Placeholders: <field> IN {<id>.<column>} in #WHERE or #HAVING, outside quotes.
-<column> is an output column of step <id> (its alias, else its field name).
-At run time it stands for the distinct values of that column in the rows you
-selected in step <id>. They are passed as a typed value list, never pasted
-into the SQL text. At most 100 distinct values and 10 placeholders per step.
-A selection is needed only where a placeholder asks for one: a step without
-placeholders runs on Next with nothing selected. <id> can be any earlier step
-on the path; the rows you selected there are kept and used. If <id> has no
-selected rows, the step does not run and you stay on the grid with a message.
-Every <id> in a placeholder must be in #USES and every #USES step must be used.
-
-Checked before anything runs (the whole file is refused otherwise): targets
-exist and are not the step itself, no loops (through #ANSWER / #EXPECT
-targets and the next-step-in-file rule), a #USES step must come before the
-step on some path, #CONCLUDE names an answer letter of the same step that has
-no target. Each statement is syntax-checked with every placeholder declared as
-a range typed like the column it names.
-
-Running it
-1. Run the program with the drill-down file as the query input file. The run
-   starts at the one step nothing leads to (or offers a step list).
-2. Each step opens in an ALV grid. The header starts with what to do, then
-   the question, the step, #ASK, #CHECK, the row count with the #EXPECT
-   result, where Next goes, the executed SQL (first lines) and, for
-   placeholders, the value list reference with the values you selected.
-3. Select rows with the row buttons on the left (Ctrl or Shift for several)
-   when the header asks for it. The toolbar has:
-     Previous (F7)     back to the step before, with your selection kept
-     Next (F8)         run the next step with what you selected
-     Show SQL (Sh+F1)  popup with the full executed statement, the selected
-                       values behind each placeholder and the #ASK / #CHECK
-     Step list (Sh+F2) run any step whose #USES steps have selected rows
-     Save trail (Sh+F4) write the trail file now
-   Back, Exit or Cancel of the grid end the run (you are asked to save).
-4. Save trail uses "Result file path" if filled, otherwise asks for a path.
-
-TRAIL FILE (the only output of a drill-down run; no SAP data values in it)
-  #ZFI_SQL_RUNNER_TRAIL  SYSTEM=  CLIENT=  RUN=  INPUT=
-  #INFO      No SAP data values: row counts, rule results and answers only
-  #QUESTION  <question>
-  #PATH      Q01 > Q02 > ...
-  #STEP  <n>  <id>  <title>  VIA=START|NEXT|EXPECT|ANSWER|BACK|LIST
-  SQL        <statement as written in the file, placeholders not expanded>
-  STATUS     OK|ERROR  <message>
-  ROWS       <row count>
-  SELECTED   <number of rows selected>
-  EXPECT     <rule>  MET|NOT MET
-  CHECK      <check text>
-  ANSWER     <letter>  <answer text>        (only when a branch was picked)
-  NEXT       NEXT|EXPECT|ANSWER|END  -> <id> | END
-  #END  <n>
-  #CONCLUSION  <id>  <letter or END>  <conclusion>   (or NONE)
-Result rows, selected values and placeholder values are never written; they
-are only shown on the screen.
+The program only runs in the systems and clients listed in its allowlist
+check; anywhere else it stops at once with a message.
