@@ -2939,7 +2939,7 @@ CLASS lcl_runner IMPLEMENTATION.
     LOOP AT lt_wrap INTO DATA(lv_line).
       lv_row += 1.
       IF lv_first = abap_true.
-        ro_grid->create_label( row = lv_row column = 1 text = CONV #( TEXT-h10 ) ).
+        ro_grid->create_label( row = lv_row column = 1 text = TEXT-h10 ).
       ENDIF.
       lv_first = abap_false.
       ro_grid->create_text( row = lv_row column = 2 text = lv_line ).
