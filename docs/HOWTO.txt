@@ -2,11 +2,11 @@ ZFI_SQL_RUNNER - how to install and use
 
 INSTALL (DA1 client 100)
 1. SE38 (or ADT): create executable program ZFI_SQL_RUNNER in your package
-   (for example ZCASHPOS or a tools package), on a workbench transport.
+   (a tools package), on a workbench transport.
 2. Paste the whole of ZFI_SQL_RUNNER.txt as the source.
 3. Goto > Text elements: create the text symbols and selection texts from TEXTS.txt.
 4. Save and activate (program and text elements). Run the syntax check first.
-5. Optional quick test in DA1 with queries_ap_checks.txt (rows will differ from TA1).
+5. Optional quick test in DA1 with a small query file of your own.
 6. Release the transport and import it into TA1.
 
 RUN (TA1 client 100)
@@ -48,10 +48,10 @@ FIELDS items allowed
 An alias is required on every aggregate. Duplicate column names get _2, _3 ...
 "src.field" is accepted anywhere and converted to src~field (outside quotes).
 
-FROM examples
-  febep
-  reguh AS r LEFT OUTER JOIN bnk_batch_item AS b ON b~laufd = r~laufd AND b~laufi = r~laufi
-  zr_cdsv_i_cashposapitem( p_date = '20261112' ) AS a
+FROM examples (names and values in <> are placeholders)
+  <table>
+  <table1> AS a LEFT OUTER JOIN <table2> AS b ON b~<key1> = a~<key1> AND b~<key2> = a~<key2>
+  <cds_entity>( <parameter> = '<value>' ) AS c
 (CDS parameters: no blank between the entity name and "(", blanks inside the brackets.)
 
 Rules: the program is strictly query-only and accepts ABAP SQL only. The whole

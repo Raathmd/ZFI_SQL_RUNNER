@@ -1507,10 +1507,10 @@ CLASS lcl_guide IMPLEMENTATION.
     add( `Write a space inside the brackets of aggregates: COUNT( * ), MAX( x ). Duplicate column names get` ).
     add( `_2, _3 ... "src.field" is accepted and converted to src~field outside quotes.` ).
     add( `` ).
-    add( `FROM EXAMPLES` ).
-    add( `  febep` ).
-    add( `  reguh AS r LEFT OUTER JOIN bnk_batch_item AS b ON b~laufd = r~laufd AND b~laufi = r~laufi` ).
-    add( `  zr_cdsv_i_cashposapitem( p_date = '20261112' ) AS a` ).
+    add( `FROM EXAMPLES (names and values in <> are placeholders)` ).
+    add( `  <table>` ).
+    add( `  <table1> AS a LEFT OUTER JOIN <table2> AS b ON b~<key1> = a~<key1> AND b~<key2> = a~<key2>` ).
+    add( `  <cds_entity>( <parameter> = '<value>' ) AS c` ).
     add( `CDS entity parameters: no blank between the entity name and "(", blanks inside the brackets,` ).
     add( `parameter values as quoted literals. Joins and subqueries in WHERE are allowed.` ).
     add( `` ).
@@ -1535,14 +1535,14 @@ CLASS lcl_guide IMPLEMENTATION.
     add( `   release refuses the whole file, with the compiler message for each failing query.` ).
     add( `   Use plain ABAP SQL: comma separated field lists, quoted literals, <> and = comparisons, IS NULL.` ).
     add( `` ).
-    add( `EXAMPLE (one valid block)` ).
+    add( `EXAMPLE (one block; names and values in <> are placeholders)` ).
     add( |#{ lcl_runner=>c_tag_id } Q01| ).
-    add( |#{ lcl_runner=>c_tag_title } Statements per account and date| ).
-    add( |#{ lcl_runner=>c_tag_from } febko| ).
-    add( |#{ lcl_runner=>c_tag_fields } hktid, azdat, COUNT( * ) AS stmts| ).
-    add( |#{ lcl_runner=>c_tag_where } hbkid = 'JPM01' AND azdat >= '20261101'| ).
-    add( |#{ lcl_runner=>c_tag_groupby } hktid, azdat| ).
-    add( |#{ lcl_runner=>c_tag_orderby } hktid, azdat| ).
+    add( |#{ lcl_runner=>c_tag_title } Rows per key and date| ).
+    add( |#{ lcl_runner=>c_tag_from } <table>| ).
+    add( |#{ lcl_runner=>c_tag_fields } <key_field>, <date_field>, COUNT( * ) AS cnt| ).
+    add( |#{ lcl_runner=>c_tag_where } <field> = '<value>' AND <date_field> >= '<yyyymmdd>'| ).
+    add( |#{ lcl_runner=>c_tag_groupby } <key_field>, <date_field>| ).
+    add( |#{ lcl_runner=>c_tag_orderby } <key_field>, <date_field>| ).
     add( |#{ lcl_runner=>c_tag_maxrows } 200| ).
     add( |#{ lcl_runner=>c_tag_end }| ).
     add( `` ).

@@ -24,4 +24,3 @@ To get a later version, download a fresh ZIP, Import ZIP, then Pull again.
 - `src/zfi_sql_runner.prog.xml`: program attributes, title, text symbols and selection texts
 - `src/package.devc.xml`: package description ("SQL runner")
 - `docs/HOWTO.txt`: input file format and how to run it (its manual install steps are not needed when you pull with abapGit)
-- `docs/queries_ap_checks.txt`: sample query input file (Q01 to Q07)
