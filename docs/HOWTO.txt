@@ -19,6 +19,8 @@ RUN (TA1 client 100)
    title, then any message and the SQL it ran. Double-click a query line to see
    its rows in an ALV grid.
 6. Send the result file back (it is UTF-8, tab-separated).
+A drill-down file (see GUIDED INVESTIGATION below) runs one step at a time
+instead, and writes a trail file rather than a result file.
 
 INPUT FORMAT
 A file holds one or more blocks. Tags start with # in column 1 (leading blanks allowed).
@@ -32,6 +34,8 @@ A file holds one or more blocks. Tags start with # in column 1 (leading blanks a
   #ORDERBY <list>   optional, comma separated
   #MAXROWS <n>      default 500, capped by the selection-screen value
   #END              ends the block
+  #QUESTION #ASK #USES #EXPECT #CHECK #ANSWER #CONCLUDE
+                    drill-down tags, see GUIDED INVESTIGATION below
   #* ...            comment line (#*, #-- or # followed by a blank; # directly followed by a
                     letter must be a tag above, an unknown one such as #NOTE is refused)
 Any line that does not start with # continues the previous tag, so long FROM,
@@ -67,12 +71,16 @@ REFUSED for each query that failed, with the reasons, and NOT RUN for the rest.
  2. Native / HANA SQL refused: double quotes outside literals, || and |, TOP,
     LIMIT, ":" and "." outside literals, schema-qualified names (schema.table).
     A literal such as 'DELETE' in a WHERE is fine. An unclosed quote is refused.
+    Also refused outside literals: @ (host variables) and { } other than a
+    drill-down placeholder <field> IN {<id>.<column>} in #WHERE / #HAVING.
  3. A semicolon anywhere (also inside a literal) is refused.
  4. The program builds the SELECT itself from the tags, so a file never holds a
     statement of its own. Text that belongs to no tag (including a raw DELETE ...
     line) and an unknown word tag such as #NOTE or #DELETE are refused.
     Comment lines are only "#* ...", "#-- ..." or "# ..." (the character after
-    # is not a letter); they and the #TITLE text are not scanned.
+    # is not a letter); they and the free text of #TITLE, #QUESTION, #ASK,
+    #CHECK, #ANSWER and #CONCLUDE are not scanned. #NEXT and #OUTPUT are not
+    tags and are refused like any unknown tag.
  5. Every query that passed 1-4 is then resolved (tables, fields, authority)
     and its SELECT is syntax-checked by this system's own ABAP compiler
     (SYNTAX-CHECK on an in-memory copy, never generated or run). The compiler
@@ -90,8 +98,8 @@ AI FORMAT GUIDE (hand the format and rules to an AI)
    no data rows. A name without display authority, or an unknown name, is noted in the guide.
 3. "Guide file path": F4, or leave empty and the program asks. The file is UTF-8 text.
    If no file is chosen, the guide is shown on the list instead.
-4. Give the file to an AI, then describe the data you want. The guide tells it to answer with
-   a query file only. The keyword, native-SQL and aggregate lists in the guide come from the
+4. Give the file to an AI, then describe the data you want or the question to investigate.
+   The guide tells it to answer with a query file only, and explains the drill-down format. The keyword, native-SQL and aggregate lists in the guide come from the
    same lists the validator uses, so they always match this program version.
 
 RESULT FILE
@@ -100,3 +108,79 @@ RESULT FILE
   <column header, tab separated>
   <rows, tab separated; dates as YYYY-MM-DD, amounts like -10000000.00>
   #END  <id>
+
+GUIDED INVESTIGATION (DRILL-DOWN FILE)
+This works like a chat where an analyst asks you to run a query, tells you what
+to look at, and picks the next step from what you report, but it runs in one go:
+the AI writes all the steps and the questions in advance, you do the looking
+and choosing in SAP, and only a trail file goes back. Any of the tags below
+makes a file a drill-down file. A file without them runs as before.
+
+  #QUESTION <text>     once, before the first #ID: what the file investigates
+  #ASK <text>          per step: what to look at and which rows to tick
+  #USES <id>[, <id>]   earlier steps whose ticked rows feed this step
+  #EXPECT ROWS <op> <n> [-> <id>]
+                       op is = <> > >= < <=. Checked against the row count and
+                       recorded as MET / NOT MET. With -> <id>, a met rule goes
+                       straight to <id> without the #CHECK question; when the
+                       step has no rows at all it goes on at once.
+  #CHECK <question>    a question about what you see in the grid
+  #ANSWER <letter> <text> [-> <id>]
+                       one line per option, letters A to F, unique in the step.
+                       -> <id> leads to that step; no target ends the path.
+  #CONCLUDE <letter> <text>
+                       the AI's conclusion for an answer that ends the path
+The free-text tags allow continuation lines. Step ids: letters, digits and _
+only, unique.
+
+Placeholders: <field> IN {<id>.<column>} in #WHERE or #HAVING, outside quotes.
+<column> is an output column of step <id> (its alias, else its field name).
+At run time it stands for the distinct values of that column in the rows you
+ticked in step <id>. They are passed as a typed value list, never pasted into
+the SQL text. At most 100 distinct values and 10 placeholders per step. If no
+row is ticked in <id>, the step does not run and you are asked to tick rows.
+Every <id> in a placeholder must be in #USES and every #USES step must be used.
+
+Checked before anything runs (the whole file is refused otherwise): targets
+exist and are not the step itself, no loops through #ANSWER / #EXPECT targets,
+a #USES step must lead to the step through those targets, #ANSWER needs a
+#CHECK and a #CHECK needs at least one #ANSWER, #CONCLUDE names an answer
+letter of the same step that has no target. Each statement is syntax-checked
+with every placeholder declared as a range typed like the column it names.
+
+Running it
+1. Run the program with the drill-down file as the query input file. The run
+   starts at the one step no target leads to (or offers a step list).
+2. Each step opens in an ALV grid. The header shows the question, the step,
+   what to do (#ASK), the row count, the #EXPECT result and the #CHECK with its
+   answers. Tick rows by clicking the box in the Select column.
+3. Press Back (F3) to leave the grid. A menu offers: Next step (answer the
+   check), Back to the previous step, Step list, Show this step again, Save
+   trail file, Exit.
+4. Next step asks the #CHECK question with the #ANSWER options plus "Other".
+   An answer with a target runs that step; an answer without one shows the
+   AI's conclusion, which you can save and exit with. Other asks for a short
+   note, ends the path and offers the step list.
+5. Back returns to the previous step with your ticked rows kept. Step list runs
+   any step whose #USES steps have ticked rows (or that has no #USES).
+6. Save trail file uses "Result file path" if filled, otherwise asks for a path.
+
+TRAIL FILE (the only output of a drill-down run; no SAP data values in it)
+  #ZFI_SQL_RUNNER_TRAIL  SYSTEM=  CLIENT=  RUN=  INPUT=
+  #INFO      No SAP data values: row counts, rule results and answers only
+  #QUESTION  <question>
+  #PATH      Q01 > Q02 > ...
+  #STEP  <n>  <id>  <title>  VIA=START|ANSWER|AUTO|BACK|LIST
+  SQL        <statement as written in the file, placeholders not expanded>
+  STATUS     OK|ERROR  <message>
+  ROWS       <row count>
+  SELECTED   <number of rows ticked>
+  EXPECT     <rule>  MET|NOT MET
+  ROUTE      AUTO -> <id>
+  CHECK      <question>
+  ANSWER     <letter>  <answer text>  -> <id> | END     (or OTHER)
+  NOTE       <your note, only after Other>
+  #END  <n>
+  #CONCLUSION  <id>  <letter>  <conclusion>   (or NONE)
+Result rows, ticked values and placeholder values are never written. The
+note you type after Other is the only free text in the file.

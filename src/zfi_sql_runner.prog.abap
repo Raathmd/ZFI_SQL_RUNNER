@@ -35,6 +35,17 @@ CLASS lcl_runner DEFINITION FINAL.
                c_tag_orderby TYPE string VALUE `ORDERBY`,
                c_tag_maxrows TYPE string VALUE `MAXROWS`,
                c_tag_end     TYPE string VALUE `END`.
+    CONSTANTS: c_tag_question TYPE string VALUE `QUESTION`,
+               c_tag_ask      TYPE string VALUE `ASK`,
+               c_tag_uses     TYPE string VALUE `USES`,
+               c_tag_expect   TYPE string VALUE `EXPECT`,
+               c_tag_check    TYPE string VALUE `CHECK`,
+               c_tag_answer   TYPE string VALUE `ANSWER`,
+               c_tag_conclude TYPE string VALUE `CONCLUDE`.
+    CONSTANTS: c_max_values TYPE i VALUE 100,
+               c_max_ph     TYPE i VALUE 10,
+               c_sel        TYPE string VALUE `ZZSEL`,
+               c_letters    TYPE string VALUE `ABCDEF`.
     CONSTANTS c_default_rows TYPE i VALUE 500.
     TYPES:
       BEGIN OF ty_query,
@@ -47,6 +58,12 @@ CLASS lcl_runner DEFINITION FINAL.
         having_cond TYPE string,
         order_by    TYPE string,
         max_rows    TYPE string,
+        ask         TYPE string,
+        uses        TYPE string,
+        expect      TYPE string,
+        check       TYPE string,
+        answers     TYPE string_table,
+        concludes   TYPE string_table,
       END OF ty_query,
       tt_query TYPE STANDARD TABLE OF ty_query WITH EMPTY KEY,
       BEGIN OF ty_result,
@@ -64,12 +81,17 @@ CLASS lcl_runner DEFINITION FINAL.
 
     DATA mt_results TYPE tt_result READ-ONLY.
     DATA mv_refused TYPE abap_bool READ-ONLY.
+    DATA mv_drill    TYPE abap_bool READ-ONLY.
+    DATA mv_question TYPE string READ-ONLY.
 
     METHODS run
       IMPORTING it_lines TYPE string_table
                 iv_cap   TYPE i.
     METHODS show_result
       IMPORTING iv_index TYPE i.
+    METHODS drill
+      IMPORTING iv_input TYPE string
+                iv_file  TYPE string.
     METHODS download
       IMPORTING iv_file           TYPE string
                 iv_input          TYPE string
@@ -145,12 +167,100 @@ CLASS lcl_runner DEFINITION FINAL.
         sql         TYPE string,
         columns     TYPE string_table,
         struct      TYPE REF TO cl_abap_structdescr,
+        coltypes    TYPE tt_comp,
       END OF ty_prep,
-      tt_prep TYPE STANDARD TABLE OF ty_prep WITH EMPTY KEY.
+      tt_prep TYPE STANDARD TABLE OF ty_prep WITH EMPTY KEY,
+      BEGIN OF ty_ph,
+        nr     TYPE i,
+        step   TYPE string,
+        column TYPE string,
+        host   TYPE string,
+        type   TYPE REF TO cl_abap_datadescr,
+      END OF ty_ph,
+      tt_ph TYPE STANDARD TABLE OF ty_ph WITH EMPTY KEY,
+      BEGIN OF ty_expect,
+        text   TYPE string,
+        op     TYPE string,
+        num    TYPE i,
+        target TYPE string,
+        error  TYPE string,
+      END OF ty_expect,
+      BEGIN OF ty_answer,
+        letter   TYPE string,
+        text     TYPE string,
+        target   TYPE string,
+        conclude TYPE string,
+      END OF ty_answer,
+      tt_answer TYPE STANDARD TABLE OF ty_answer WITH EMPTY KEY,
+      BEGIN OF ty_dinfo,
+        id      TYPE string,
+        uses    TYPE string_table,
+        expect  TYPE ty_expect,
+        answers TYPE tt_answer,
+        phs     TYPE tt_ph,
+      END OF ty_dinfo,
+      tt_dinfo TYPE STANDARD TABLE OF ty_dinfo WITH EMPTY KEY,
+      BEGIN OF ty_step,
+        idx        TYPE i,
+        id         TYPE string,
+        title      TYPE string,
+        ask        TYPE string,
+        check      TYPE string,
+        file_sql   TYPE string,
+        uses       TYPE string_table,
+        expect     TYPE ty_expect,
+        answers    TYPE tt_answer,
+        phs        TYPE tt_ph,
+        ran        TYPE abap_bool,
+        status     TYPE string,
+        message    TYPE string,
+        rows       TYPE i,
+        result_ref TYPE REF TO data,
+      END OF ty_step,
+      tt_step TYPE STANDARD TABLE OF ty_step WITH EMPTY KEY,
+      BEGIN OF ty_visit,
+        nr       TYPE i,
+        id       TYPE string,
+        via      TYPE string,
+        rows     TYPE i,
+        selected TYPE i,
+        status   TYPE string,
+        message  TYPE string,
+        expect   TYPE string,
+        met      TYPE string,
+        route    TYPE string,
+        letter   TYPE string,
+        answer   TYPE string,
+        target   TYPE string,
+        note     TYPE string,
+      END OF ty_visit,
+      tt_visit TYPE STANDARD TABLE OF ty_visit WITH EMPTY KEY,
+      BEGIN OF ty_edge,
+        src_id TYPE string,
+        dst_id TYPE string,
+      END OF ty_edge,
+      tt_edge TYPE STANDARD TABLE OF ty_edge WITH EMPTY KEY,
+      tt_dref TYPE STANDARD TABLE OF REF TO data WITH EMPTY KEY,
+      tt_seen TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
 
     DATA mt_comp   TYPE tt_comp.
     DATA mt_entity TYPE tt_entity.
     DATA mt_issue  TYPE tt_issue.
+    DATA mt_dinfo        TYPE tt_dinfo.
+    DATA mt_edge         TYPE tt_edge.
+    DATA mt_queries      TYPE tt_query.
+    DATA mt_prep         TYPE tt_prep.
+    DATA mt_steps        TYPE tt_step.
+    DATA mt_visit        TYPE tt_visit.
+    DATA mt_stack        TYPE string_table.
+    DATA mv_concl_step   TYPE string.
+    DATA mv_concl_letter TYPE string.
+    DATA mv_concl_text   TYPE string.
+    DATA mv_saved        TYPE abap_bool.
+    DATA mv_input        TYPE string.
+    DATA mv_file         TYPE string.
+    DATA mo_salv         TYPE REF TO cl_salv_table.
+    DATA mr_cur          TYPE REF TO data.
 
     METHODS parse
       IMPORTING it_lines          TYPE string_table
@@ -162,6 +272,8 @@ CLASS lcl_runner DEFINITION FINAL.
     METHODS run_query
       IMPORTING is_query         TYPE ty_query
                 is_prep          TYPE ty_prep
+                it_ranges        TYPE tt_dref OPTIONAL
+                iv_sel           TYPE abap_bool DEFAULT abap_false
       RETURNING VALUE(rs_result) TYPE ty_result.
     METHODS prepare
       IMPORTING is_query TYPE ty_query
@@ -181,6 +293,7 @@ CLASS lcl_runner DEFINITION FINAL.
                 iv_text  TYPE string.
     METHODS check_syntax
       IMPORTING is_prep           TYPE ty_prep
+                it_ph             TYPE tt_ph OPTIONAL
       RETURNING VALUE(rv_message) TYPE string.
     METHODS split_source
       IMPORTING iv_text         TYPE string
@@ -252,6 +365,117 @@ CLASS lcl_runner DEFINITION FINAL.
     METHODS err_text
       IMPORTING ix_error       TYPE REF TO cx_root
       RETURNING VALUE(rv_text) TYPE string.
+    METHODS add_line
+      IMPORTING iv_new  TYPE string
+      CHANGING  ct_list TYPE string_table.
+    METHODS extract_ph
+      IMPORTING iv_index TYPE i
+                iv_where TYPE string
+                iv_text  TYPE string
+      EXPORTING ev_scan  TYPE string
+                ev_sql   TYPE string
+      CHANGING  ct_ph    TYPE tt_ph.
+    METHODS split_target
+      IMPORTING iv_text   TYPE string
+      EXPORTING ev_head   TYPE string
+                ev_target TYPE string
+                ev_arrow  TYPE abap_bool.
+    METHODS parse_expect
+      IMPORTING iv_text          TYPE string
+      RETURNING VALUE(rs_expect) TYPE ty_expect.
+    METHODS expect_met
+      IMPORTING is_expect     TYPE ty_expect
+                iv_rows       TYPE i
+      RETURNING VALUE(rv_met) TYPE abap_bool.
+    METHODS is_name
+      IMPORTING iv_text      TYPE string
+      RETURNING VALUE(rv_ok) TYPE abap_bool.
+    METHODS id_list
+      IMPORTING iv_text       TYPE string
+      RETURNING VALUE(rt_ids) TYPE string_table.
+    METHODS check_drill
+      IMPORTING iv_index TYPE i
+                is_query TYPE ty_query
+      CHANGING  cs_info  TYPE ty_dinfo.
+    METHODS check_graph.
+    METHODS add_edge
+      IMPORTING iv_index TYPE i
+                iv_from  TYPE string
+                iv_to    TYPE string
+                iv_tag   TYPE string.
+    METHODS reaches
+      IMPORTING iv_from       TYPE string
+                iv_to         TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+    METHODS type_text
+      IMPORTING io_type        TYPE REF TO cl_abap_datadescr
+      RETURNING VALUE(rv_text) TYPE string.
+    METHODS file_sql
+      IMPORTING is_query      TYPE ty_query
+                iv_max        TYPE i
+      RETURNING VALUE(rv_sql) TYPE string.
+    METHODS build_steps.
+    METHODS run_step
+      IMPORTING iv_id        TYPE string
+                iv_via       TYPE string
+      RETURNING VALUE(rv_ok) TYPE abap_bool.
+    METHODS add_visit
+      IMPORTING iv_id  TYPE string
+                iv_via TYPE string.
+    METHODS clear_after
+      IMPORTING iv_id TYPE string.
+    METHODS build_ranges
+      IMPORTING is_step   TYPE ty_step
+      EXPORTING et_ranges TYPE tt_dref
+                ev_error  TYPE string.
+    METHODS sel_count
+      IMPORTING ir_data         TYPE REF TO data
+      RETURNING VALUE(rv_count) TYPE i.
+    METHODS next_step
+      IMPORTING is_step TYPE ty_step
+      EXPORTING ev_go   TYPE string
+                ev_via  TYPE string
+                ev_stop TYPE abap_bool.
+    METHODS go_back
+      EXPORTING ev_go  TYPE string
+                ev_via TYPE string.
+    METHODS pick_step
+      RETURNING VALUE(rv_id) TYPE string.
+    METHODS action_menu
+      RETURNING VALUE(rv_action) TYPE string.
+    METHODS decide
+      IMPORTING iv_title       TYPE string
+                iv_text        TYPE string
+                it_options     TYPE string_table
+      RETURNING VALUE(rv_pick) TYPE i.
+    METHODS ask_yes_no
+      IMPORTING iv_title      TYPE string
+                iv_text       TYPE string
+                iv_yes        TYPE string
+                iv_no         TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+    METHODS note_popup
+      RETURNING VALUE(rv_note) TYPE string.
+    METHODS wrap
+      IMPORTING iv_text         TYPE string
+                iv_width        TYPE i
+      RETURNING VALUE(rt_lines) TYPE string_table.
+    METHODS show_step
+      IMPORTING iv_id TYPE string.
+    METHODS step_header
+      IMPORTING is_step        TYPE ty_step
+      RETURNING VALUE(ro_grid) TYPE REF TO cl_salv_form_layout_grid.
+    METHODS add_head
+      IMPORTING io_grid  TYPE REF TO cl_salv_form_layout_grid
+                iv_label TYPE string
+                iv_text  TYPE string
+      CHANGING  cv_row   TYPE i.
+    METHODS save_trail
+      RETURNING VALUE(rv_ok) TYPE abap_bool.
+    METHODS build_trail
+      RETURNING VALUE(rt_lines) TYPE string_table.
+    METHODS on_link_click FOR EVENT link_click OF cl_salv_events_table
+      IMPORTING row column.
 ENDCLASS.
 
 CLASS lcl_guide DEFINITION FINAL.
@@ -323,7 +547,7 @@ CLASS lcl_runner IMPLEMENTATION.
   METHOD run.
     DATA lt_prep TYPE tt_prep.
 
-    CLEAR: mt_results, mt_issue, mv_refused.
+    CLEAR: mt_results, mt_issue, mv_refused, mv_drill, mv_question.
     DATA(lt_queries) = parse( it_lines ).
     " nothing is executed before the whole file has passed validate
     validate( EXPORTING it_queries = lt_queries
@@ -332,6 +556,13 @@ CLASS lcl_runner IMPLEMENTATION.
     IF mt_issue IS NOT INITIAL.
       mv_refused = abap_true.
       refuse( lt_queries ).
+      RETURN.
+    ENDIF.
+    IF mv_drill = abap_true.
+      " a drill-down file is not run here: drill( ) runs it one step at a time
+      mt_queries = lt_queries.
+      mt_prep    = lt_prep.
+      build_steps( ).
       RETURN.
     ENDIF.
     LOOP AT lt_queries INTO DATA(ls_query).
@@ -393,7 +624,8 @@ CLASS lcl_runner IMPLEMENTATION.
               APPEND ls_query TO rt_queries.
             ENDIF.
             CLEAR: ls_query, lv_open, lv_tag.
-          WHEN c_tag_title OR c_tag_from OR c_tag_fields OR c_tag_where OR c_tag_groupby OR c_tag_having OR c_tag_orderby OR c_tag_maxrows.
+          WHEN c_tag_title OR c_tag_from OR c_tag_fields OR c_tag_where OR c_tag_groupby OR c_tag_having OR c_tag_orderby OR c_tag_maxrows
+            OR c_tag_ask OR c_tag_uses OR c_tag_expect OR c_tag_check OR c_tag_answer OR c_tag_conclude.
             IF lv_open = abap_false.
               CLEAR ls_query.
               lv_open = abap_true.
@@ -407,7 +639,24 @@ CLASS lcl_runner IMPLEMENTATION.
               WHEN c_tag_having.  ls_query-having_cond = add_text( iv_old = ls_query-having_cond iv_new = lv_value ).
               WHEN c_tag_orderby. ls_query-order_by    = add_text( iv_old = ls_query-order_by    iv_new = lv_value ).
               WHEN c_tag_maxrows. ls_query-max_rows    = add_text( iv_old = ls_query-max_rows    iv_new = lv_value ).
+              WHEN c_tag_ask.      ls_query-ask    = add_text( iv_old = ls_query-ask    iv_new = lv_value ).
+              WHEN c_tag_uses.     ls_query-uses   = add_text( iv_old = ls_query-uses   iv_new = lv_value ).
+              WHEN c_tag_expect.   ls_query-expect = add_text( iv_old = ls_query-expect iv_new = lv_value ).
+              WHEN c_tag_check.    ls_query-check  = add_text( iv_old = ls_query-check  iv_new = lv_value ).
+              WHEN c_tag_answer.   APPEND lv_value TO ls_query-answers.
+              WHEN c_tag_conclude. APPEND lv_value TO ls_query-concludes.
             ENDCASE.
+            " any drill-down tag makes the file an interactive drill-down file
+            IF lv_tag = c_tag_ask OR lv_tag = c_tag_uses OR lv_tag = c_tag_expect
+            OR lv_tag = c_tag_check OR lv_tag = c_tag_answer OR lv_tag = c_tag_conclude.
+              mv_drill = abap_true.
+            ENDIF.
+          WHEN c_tag_question.
+            mv_drill = abap_true.
+            IF lv_open = abap_true OR rt_queries IS NOT INITIAL OR mv_question IS NOT INITIAL.
+              add_issue( iv_index = 0 iv_text = |#{ c_tag_question } [{ TEXT-e19 }]| ).
+            ENDIF.
+            mv_question = add_text( iv_old = mv_question iv_new = lv_value ).
           WHEN OTHERS.
             " comment line such as #* or #-- ; an unknown word tag is refused
             lv_up = to_upper( lv_second ).
@@ -417,6 +666,8 @@ CLASS lcl_runner IMPLEMENTATION.
             ENDIF.
             CLEAR lv_tag.
         ENDCASE.
+      ELSEIF lv_tag = c_tag_question.
+        mv_question = add_text( iv_old = mv_question iv_new = lv_line ).
       ELSEIF lv_open = abap_true AND lv_tag IS NOT INITIAL.
         " continuation line
         CASE lv_tag.
@@ -428,6 +679,12 @@ CLASS lcl_runner IMPLEMENTATION.
           WHEN c_tag_having.  ls_query-having_cond = add_text( iv_old = ls_query-having_cond iv_new = lv_line ).
           WHEN c_tag_orderby. ls_query-order_by    = add_text( iv_old = ls_query-order_by    iv_new = lv_line ).
           WHEN c_tag_maxrows. ls_query-max_rows    = add_text( iv_old = ls_query-max_rows    iv_new = lv_line ).
+          WHEN c_tag_ask.      ls_query-ask    = add_text( iv_old = ls_query-ask    iv_new = lv_line ).
+          WHEN c_tag_uses.     ls_query-uses   = add_text( iv_old = ls_query-uses   iv_new = lv_line ).
+          WHEN c_tag_expect.   ls_query-expect = add_text( iv_old = ls_query-expect iv_new = lv_line ).
+          WHEN c_tag_check.    ls_query-check  = add_text( iv_old = ls_query-check  iv_new = lv_line ).
+          WHEN c_tag_answer.   add_line( EXPORTING iv_new = lv_line CHANGING ct_list = ls_query-answers ).
+          WHEN c_tag_conclude. add_line( EXPORTING iv_new = lv_line CHANGING ct_list = ls_query-concludes ).
           WHEN OTHERS.
             " a line after #ID has no tag to continue
             lv_block = lines( rt_queries ) + 1.
@@ -465,12 +722,39 @@ CLASS lcl_runner IMPLEMENTATION.
     DATA lv_t0  TYPE i.
     DATA lv_t1  TYPE i.
     FIELD-SYMBOLS <lt_data> TYPE STANDARD TABLE.
+    " value lists of the placeholders: the WHERE / HAVING text names them @<LT_R01> ... @<LT_R10>
+    FIELD-SYMBOLS <lt_r01> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <lt_r02> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <lt_r03> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <lt_r04> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <lt_r05> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <lt_r06> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <lt_r07> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <lt_r08> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <lt_r09> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <lt_r10> TYPE STANDARD TABLE.
 
     rs_result-id      = is_query-id.
     rs_result-title   = clean( is_query-title ).
     rs_result-sql     = is_prep-sql.
     rs_result-columns = is_prep-columns.
     rs_result-status  = c_error.
+
+    LOOP AT it_ranges INTO DATA(lr_range).
+      DATA(lv_nr) = sy-tabix.
+      CASE lv_nr.
+        WHEN 1.  ASSIGN lr_range->* TO <lt_r01>.
+        WHEN 2.  ASSIGN lr_range->* TO <lt_r02>.
+        WHEN 3.  ASSIGN lr_range->* TO <lt_r03>.
+        WHEN 4.  ASSIGN lr_range->* TO <lt_r04>.
+        WHEN 5.  ASSIGN lr_range->* TO <lt_r05>.
+        WHEN 6.  ASSIGN lr_range->* TO <lt_r06>.
+        WHEN 7.  ASSIGN lr_range->* TO <lt_r07>.
+        WHEN 8.  ASSIGN lr_range->* TO <lt_r08>.
+        WHEN 9.  ASSIGN lr_range->* TO <lt_r09>.
+        WHEN 10. ASSIGN lr_range->* TO <lt_r10>.
+      ENDCASE.
+    ENDLOOP.
 
     DATA(lv_from)   = is_prep-from_clause.
     DATA(lv_fields) = is_prep-field_list.
@@ -481,7 +765,14 @@ CLASS lcl_runner IMPLEMENTATION.
     DATA(lv_max)    = is_prep-max_rows.
 
     TRY.
-        DATA(lo_table) = cl_abap_tabledescr=>get( p_line_type = is_prep-struct ).
+        DATA(lo_struct) = is_prep-struct.
+        IF iv_sel = abap_true.
+          " a drill-down step gets a checkbox column in front for the user's row selection
+          DATA(lt_comp) = lo_struct->get_components( ).
+          INSERT VALUE #( name = c_sel type = cl_abap_elemdescr=>get_c( 1 ) ) INTO lt_comp INDEX 1.
+          lo_struct = cl_abap_structdescr=>get( lt_comp ).
+        ENDIF.
+        DATA(lo_table) = cl_abap_tabledescr=>get( p_line_type = lo_struct ).
         CREATE DATA rs_result-result_ref TYPE HANDLE lo_table.
         ASSIGN rs_result-result_ref->* TO <lt_data>.
 
@@ -579,6 +870,7 @@ CLASS lcl_runner IMPLEMENTATION.
       DATA(lv_entity) = lt_sources[ 1 ]-name.
       lo_struct = get_entity( lv_entity ).
       cs_prep-columns = VALUE #( FOR comp IN mt_comp WHERE ( entity = lv_entity ) ( comp-name ) ).
+      cs_prep-coltypes = VALUE #( FOR comp5 IN mt_comp WHERE ( entity = lv_entity ) ( name = comp5-name type = comp5-type ) ).
       lv_sql_fields = `*`.
     ELSE.
       LOOP AT lt_items INTO DATA(lv_item).
@@ -587,6 +879,7 @@ CLASS lcl_runner IMPLEMENTATION.
       DATA(lt_components) = VALUE abap_component_tab( FOR col1 IN lt_cols ( name = col1-name type = col1-type ) ).
       lo_struct = cl_abap_structdescr=>get( lt_components ).
       cs_prep-columns = VALUE #( FOR col2 IN lt_cols ( col2-name ) ).
+      cs_prep-coltypes = VALUE #( FOR col5 IN lt_cols ( name = col5-name type = col5-type ) ).
       DATA(lt_select) = VALUE string_table( FOR col3 IN lt_cols ( |{ col3-expr } AS { col3-name }| ) ).
       lv_sql_fields = concat_lines_of( table = lt_select sep = `, ` ).
       " aggregates mixed with plain fields need GROUP BY
@@ -612,25 +905,100 @@ CLASS lcl_runner IMPLEMENTATION.
 
   METHOD validate.
     DATA ls_prep TYPE ty_prep.
+    DATA ls_info TYPE ty_dinfo.
+    DATA ls_run  TYPE ty_query.
+    DATA lv_scan TYPE string.
+    DATA lv_sql  TYPE string.
     DATA lx_any  TYPE REF TO cx_root.
 
+    CLEAR: et_prep, mt_dinfo, mt_edge.
     LOOP AT it_queries INTO DATA(ls_query).
       DATA(lv_idx) = sy-tabix.
-      CLEAR ls_prep.
-      " step 1: keyword and native SQL guard on every clause that reaches the SELECT
+      CLEAR: ls_prep, ls_info.
+      ls_run = ls_query.
+      ls_info-id = to_upper( condense( ls_query-id ) ).
+      " step 1: keyword and native SQL guard on every clause that reaches the SELECT;
+      " a placeholder {Qnn.COLUMN} in WHERE / HAVING is taken out first and becomes @<LT_Rnn>
       scan( iv_index = lv_idx iv_where = `FROM`    iv_text = ls_query-from_clause ).
       scan( iv_index = lv_idx iv_where = `FIELDS`  iv_text = ls_query-field_list ).
-      scan( iv_index = lv_idx iv_where = `WHERE`   iv_text = ls_query-where_cond ).
+      extract_ph( EXPORTING iv_index = lv_idx iv_where = `WHERE` iv_text = ls_query-where_cond
+                  IMPORTING ev_scan  = lv_scan  ev_sql   = lv_sql
+                  CHANGING  ct_ph    = ls_info-phs ).
+      ls_run-where_cond = lv_sql.
+      scan( iv_index = lv_idx iv_where = `WHERE`   iv_text = lv_scan ).
       scan( iv_index = lv_idx iv_where = `GROUPBY` iv_text = ls_query-group_by ).
-      scan( iv_index = lv_idx iv_where = `HAVING`  iv_text = ls_query-having_cond ).
+      extract_ph( EXPORTING iv_index = lv_idx iv_where = `HAVING` iv_text = ls_query-having_cond
+                  IMPORTING ev_scan  = lv_scan  ev_sql   = lv_sql
+                  CHANGING  ct_ph    = ls_info-phs ).
+      ls_run-having_cond = lv_sql.
+      scan( iv_index = lv_idx iv_where = `HAVING`  iv_text = lv_scan ).
       scan( iv_index = lv_idx iv_where = `ORDERBY` iv_text = ls_query-order_by ).
       scan( iv_index = lv_idx iv_where = `MAXROWS` iv_text = ls_query-max_rows ).
-      " step 2: only a query that passed step 1 is resolved and syntax checked
+      " step 2: only a query that passed step 1 is resolved (sources, fields, authority)
       DATA(lv_clean) = xsdbool( NOT line_exists( mt_issue[ qidx = lv_idx ] ) ).
       IF lv_clean = abap_true.
         TRY.
-            prepare( EXPORTING is_query = ls_query iv_cap = iv_cap CHANGING cs_prep = ls_prep ).
-            DATA(lv_msg) = check_syntax( ls_prep ).
+            prepare( EXPORTING is_query = ls_run iv_cap = iv_cap CHANGING cs_prep = ls_prep ).
+          CATCH cx_root INTO lx_any.
+            add_issue( iv_index = lv_idx iv_text = |{ TEXT-e14 } { err_text( lx_any ) }| ).
+            CLEAR ls_prep-struct.
+        ENDTRY.
+      ENDIF.
+      " drill-down tags of this step
+      IF mv_drill = abap_true OR ls_info-phs IS NOT INITIAL.
+        check_drill( EXPORTING iv_index = lv_idx is_query = ls_query CHANGING cs_info = ls_info ).
+      ENDIF.
+      APPEND ls_prep TO et_prep.
+      APPEND ls_info TO mt_dinfo.
+    ENDLOOP.
+
+    IF mv_drill = abap_true.
+      check_graph( ).
+    ENDIF.
+
+    " step 3: this system's ABAP compiler checks each statement; every placeholder is declared
+    " as a range table typed like the column it names in the earlier step
+    LOOP AT et_prep INTO ls_prep.
+      lv_idx = sy-tabix.
+      IF ls_prep-struct IS NOT BOUND.
+        CONTINUE.
+      ENDIF.
+      READ TABLE mt_dinfo ASSIGNING FIELD-SYMBOL(<ls_info>) INDEX lv_idx.
+      IF sy-subrc <> 0.
+        CONTINUE.
+      ENDIF.
+      DATA(lv_typed) = abap_true.
+      LOOP AT <ls_info>-phs ASSIGNING FIELD-SYMBOL(<ls_ph>).
+        READ TABLE mt_dinfo TRANSPORTING NO FIELDS WITH KEY id = <ls_ph>-step.
+        IF sy-subrc <> 0.
+          " reported by check_graph / check_drill
+          lv_typed = abap_false.
+          CONTINUE.
+        ENDIF.
+        DATA(lv_src) = sy-tabix.
+        READ TABLE et_prep INTO DATA(ls_src) INDEX lv_src.
+        IF ls_src-struct IS NOT BOUND.
+          add_issue( iv_index = lv_idx iv_text = |\{{ <ls_ph>-step }.{ <ls_ph>-column }\}: { TEXT-e41 } { <ls_ph>-step }| ).
+          lv_typed = abap_false.
+          CONTINUE.
+        ENDIF.
+        READ TABLE ls_src-coltypes INTO DATA(ls_coltype) WITH KEY name = <ls_ph>-column.
+        IF sy-subrc <> 0.
+          add_issue( iv_index = lv_idx iv_text = |\{{ <ls_ph>-step }.{ <ls_ph>-column }\}: { TEXT-e42 } { <ls_ph>-step }| ).
+          lv_typed = abap_false.
+          CONTINUE.
+        ENDIF.
+        DATA(lv_type) = type_text( ls_coltype-type ).
+        IF lv_type IS INITIAL.
+          add_issue( iv_index = lv_idx iv_text = |\{{ <ls_ph>-step }.{ <ls_ph>-column }\}: { TEXT-e43 }| ).
+          lv_typed = abap_false.
+          CONTINUE.
+        ENDIF.
+        <ls_ph>-type = ls_coltype-type.
+      ENDLOOP.
+      IF lv_typed = abap_true.
+        TRY.
+            DATA(lv_msg) = check_syntax( is_prep = ls_prep it_ph = <ls_info>-phs ).
             IF lv_msg IS NOT INITIAL.
               add_issue( iv_index = lv_idx iv_text = |{ TEXT-e11 } { lv_msg }| ).
             ENDIF.
@@ -638,7 +1006,6 @@ CLASS lcl_runner IMPLEMENTATION.
             add_issue( iv_index = lv_idx iv_text = |{ TEXT-e14 } { err_text( lx_any ) }| ).
         ENDTRY.
       ENDIF.
-      APPEND ls_prep TO et_prep.
     ENDLOOP.
   ENDMETHOD.
 
@@ -689,6 +1056,12 @@ CLASS lcl_runner IMPLEMENTATION.
         add_issue( iv_index = iv_index iv_text = |{ lv_char } [{ iv_where }]| ).
       ENDIF.
     ENDLOOP.
+    IF lv_mask CS `@`.
+      add_issue( iv_index = iv_index iv_text = |@ [{ iv_where }: { TEXT-e20 }]| ).
+    ENDIF.
+    IF lv_mask CA `{}`.
+      add_issue( iv_index = iv_index iv_text = |\{ \} [{ iv_where }: { TEXT-e21 }]| ).
+    ENDIF.
 
     " whole words only, so UPDKZ or CREATED_BY are not hit
     lv_mask = to_upper( lv_mask ).
@@ -727,6 +1100,7 @@ CLASS lcl_runner IMPLEMENTATION.
     DATA lv_line   TYPE i.
     DATA lv_prog   TYPE trdir-name.
     DATA ls_dir    TYPE trdir.
+    DATA lt_assign TYPE string_table.
 
     DATA(lv_stmt) = |SELECT FROM { is_prep-from_clause } FIELDS { is_prep-field_list }|.
     IF is_prep-where_cond IS NOT INITIAL.
@@ -743,7 +1117,19 @@ CLASS lcl_runner IMPLEMENTATION.
     ENDIF.
     lv_stmt = lv_stmt && ` INTO TABLE @DATA(lt_chk) UP TO 1 ROWS.`.
 
-    lt_source = VALUE #( ( `REPORT zfi_sql_check.` ) ( `START-OF-SELECTION.` ) ).
+    lt_source = VALUE #( ( `REPORT zfi_sql_check.` ) ).
+    " each placeholder is declared as a range table typed like the column it names
+    LOOP AT it_ph INTO DATA(ls_ph).
+      DATA(lv_nr)   = |{ ls_ph-nr WIDTH = 2 ALIGN = RIGHT PAD = '0' }|.
+      DATA(lv_type) = type_text( ls_ph-type ).
+      APPEND |TYPES ty_l{ lv_nr } TYPE { lv_type }.| TO lt_source.
+      APPEND |TYPES ty_r{ lv_nr } TYPE RANGE OF ty_l{ lv_nr }.| TO lt_source.
+      APPEND |DATA gt_r{ lv_nr } TYPE ty_r{ lv_nr }.| TO lt_source.
+      APPEND |FIELD-SYMBOLS <lt_r{ lv_nr }> TYPE ty_r{ lv_nr }.| TO lt_source.
+      APPEND |  ASSIGN gt_r{ lv_nr } TO <lt_r{ lv_nr }>.| TO lt_assign.
+    ENDLOOP.
+    APPEND `START-OF-SELECTION.` TO lt_source.
+    APPEND LINES OF lt_assign TO lt_source.
     APPEND LINES OF split_source( lv_stmt ) TO lt_source.
 
     lv_prog = `ZFI_SQL_CHECK`.
@@ -1467,6 +1853,1202 @@ CLASS lcl_runner IMPLEMENTATION.
     ENDTRY.
   ENDMETHOD.
 
+
+  METHOD add_line.
+    DATA(lv_n) = lines( ct_list ).
+    IF lv_n = 0.
+      APPEND iv_new TO ct_list.
+    ELSE.
+      READ TABLE ct_list ASSIGNING FIELD-SYMBOL(<lv_last>) INDEX lv_n.
+      <lv_last> = add_text( iv_old = <lv_last> iv_new = iv_new ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD extract_ph.
+    " {Qnn.COLUMN} is only accepted as <field> IN {Qnn.COLUMN}, outside literals;
+    " the SQL text gets @<LT_Rnn> (a range table filled at run time), the scan text a blank
+    CONSTANTS lc_name TYPE string VALUE `ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_`.
+    CONSTANTS lc_end  TYPE string VALUE `ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/`.
+    DATA lv_quote TYPE string.
+    DATA lv_c     TYPE string.
+    DATA lv_inner TYPE string.
+    DATA lv_step  TYPE string.
+    DATA lv_col   TYPE string.
+    DATA lv_extra TYPE string.
+    DATA lv_ok    TYPE abap_bool.
+    DATA lt_tok   TYPE string_table.
+
+    CLEAR: ev_scan, ev_sql.
+    DATA(lv_len) = strlen( iv_text ).
+    DATA(lv_i) = 0.
+    WHILE lv_i < lv_len.
+      lv_c = substring( val = iv_text off = lv_i len = 1 ).
+      IF lv_quote IS NOT INITIAL.
+        IF lv_c = lv_quote.
+          CLEAR lv_quote.
+        ENDIF.
+      ELSEIF lv_c = `'` OR lv_c = '`'.
+        lv_quote = lv_c.
+      ELSEIF lv_c = `}`.
+        add_issue( iv_index = iv_index iv_text = |\} [{ iv_where }: { TEXT-e21 }]| ).
+        lv_c = ` `.
+      ELSEIF lv_c = `{`.
+        DATA(lv_close) = find( val = iv_text sub = `}` off = lv_i ).
+        IF lv_close < 0.
+          add_issue( iv_index = iv_index iv_text = |\{ [{ iv_where }: { TEXT-e21 }]| ).
+          ev_scan = ev_scan && ` `.
+          ev_sql  = ev_sql && ` `.
+          lv_i += 1.
+          CONTINUE.
+        ENDIF.
+        DATA(lv_ilen) = lv_close - lv_i - 1.
+        lv_inner = substring( val = iv_text off = lv_i + 1 len = lv_ilen ).
+        lv_i = lv_close + 1.
+        lv_inner = to_upper( condense( val = lv_inner from = ` ` to = `` ) ).
+        CLEAR: lv_step, lv_col, lv_extra.
+        SPLIT lv_inner AT `.` INTO lv_step lv_col lv_extra.
+        lv_ok = xsdbool( lv_step IS NOT INITIAL AND lv_col IS NOT INITIAL AND lv_extra IS INITIAL
+                         AND lv_step CO lc_name AND lv_col CO lc_name ).
+        " the placeholder must follow <field> IN
+        DATA(lv_before) = to_upper( shift_right( val = ev_sql ) ).
+        DATA(lv_blen) = strlen( lv_before ).
+        IF lv_ok = abap_true AND lv_blen > 3.
+          DATA(lv_in) = substring( val = lv_before off = lv_blen - 3 ).
+          IF lv_in <> ` IN`.
+            lv_ok = abap_false.
+          ELSE.
+            DATA(lv_field) = substring( val = lv_before len = lv_blen - 3 ).
+            CLEAR lt_tok.
+            SPLIT lv_field AT space INTO TABLE lt_tok.
+            DELETE lt_tok WHERE table_line IS INITIAL.
+            DATA(lv_ntok) = lines( lt_tok ).
+            DATA(lv_last) = VALUE string( lt_tok[ lv_ntok ] OPTIONAL ).
+            DATA(lv_llen) = strlen( lv_last ).
+            IF lv_llen = 0 OR lv_last = `NOT` OR lv_last = `WHERE` OR lv_last = `AND` OR lv_last = `OR`.
+              lv_ok = abap_false.
+            ELSE.
+              DATA(lv_lastc) = substring( val = lv_last off = lv_llen - 1 len = 1 ).
+              IF lv_lastc NA lc_end.
+                lv_ok = abap_false.
+              ENDIF.
+            ENDIF.
+          ENDIF.
+        ELSE.
+          lv_ok = abap_false.
+        ENDIF.
+        IF lv_ok = abap_true.
+          DATA(lv_nr) = lines( ct_ph ) + 1.
+          IF lv_nr > c_max_ph.
+            add_issue( iv_index = iv_index iv_text = |{ TEXT-e22 } { c_max_ph } [{ iv_where }]| ).
+          ENDIF.
+          DATA(lv_host) = |<LT_R{ lv_nr WIDTH = 2 ALIGN = RIGHT PAD = '0' }>|.
+          APPEND VALUE ty_ph( nr = lv_nr step = lv_step column = lv_col host = lv_host ) TO ct_ph.
+          ev_sql  = |{ ev_sql }@{ lv_host }|.
+          ev_scan = ev_scan && ` `.
+        ELSE.
+          add_issue( iv_index = iv_index iv_text = |\{{ lv_inner }\} [{ iv_where }: { TEXT-e21 }]| ).
+          ev_sql  = ev_sql && ` `.
+          ev_scan = ev_scan && ` `.
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+      ev_scan = ev_scan && lv_c.
+      ev_sql  = ev_sql && lv_c.
+      lv_i += 1.
+    ENDWHILE.
+  ENDMETHOD.
+
+  METHOD split_target.
+    " "<text> -> <id>": the last -> starts the target
+    DATA lv_off TYPE i.
+
+    CLEAR: ev_head, ev_target, ev_arrow.
+    FIND ALL OCCURRENCES OF `->` IN iv_text MATCH OFFSET lv_off.
+    IF sy-subrc = 0.
+      ev_arrow  = abap_true.
+      ev_head   = substring( val = iv_text len = lv_off ).
+      ev_target = substring( val = iv_text off = lv_off + 2 ).
+      ev_target = to_upper( condense( ev_target ) ).
+    ELSE.
+      ev_head = iv_text.
+    ENDIF.
+    ev_head = condense( ev_head ).
+  ENDMETHOD.
+
+  METHOD parse_expect.
+    " ROWS <op> <n> [-> <id>], op is = <> > >= < <=
+    DATA lv_head  TYPE string.
+    DATA lv_arrow TYPE abap_bool.
+    DATA lv_num   TYPE string.
+
+    rs_expect-text = condense( iv_text ).
+    split_target( EXPORTING iv_text   = iv_text
+                  IMPORTING ev_head   = lv_head
+                            ev_target = rs_expect-target
+                            ev_arrow  = lv_arrow ).
+    DATA(lv_rule) = to_upper( condense( val = lv_head from = ` ` to = `` ) ).
+    DATA(lv_len) = strlen( lv_rule ).
+    IF lv_len > 5.
+      DATA(lv_word) = substring( val = lv_rule len = 4 ).
+      DATA(lv_two)  = substring( val = lv_rule off = 4 len = 2 ).
+      DATA(lv_one)  = substring( val = lv_rule off = 4 len = 1 ).
+      IF lv_word = `ROWS`.
+        IF lv_two = `>=` OR lv_two = `<=` OR lv_two = `<>`.
+          rs_expect-op = lv_two.
+          lv_num = substring( val = lv_rule off = 6 ).
+        ELSEIF lv_one = `=` OR lv_one = `>` OR lv_one = `<`.
+          rs_expect-op = lv_one.
+          lv_num = substring( val = lv_rule off = 5 ).
+        ENDIF.
+      ENDIF.
+    ENDIF.
+    DATA(lv_nlen) = strlen( lv_num ).
+    IF rs_expect-op IS INITIAL OR lv_nlen = 0 OR lv_nlen > 9 OR lv_num CN `0123456789`.
+      rs_expect-error = |#{ c_tag_expect } "{ rs_expect-text }": { TEXT-e23 }|.
+      RETURN.
+    ENDIF.
+    rs_expect-num = lv_num.
+    IF lv_arrow = abap_true.
+      DATA(lv_named) = is_name( rs_expect-target ).
+      IF lv_named = abap_false.
+        rs_expect-error = |#{ c_tag_expect } "{ rs_expect-text }": { TEXT-e24 }|.
+      ENDIF.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD expect_met.
+    CASE is_expect-op.
+      WHEN `=`.
+        rv_met = xsdbool( iv_rows = is_expect-num ).
+      WHEN `<>`.
+        rv_met = xsdbool( iv_rows <> is_expect-num ).
+      WHEN `>`.
+        rv_met = xsdbool( iv_rows > is_expect-num ).
+      WHEN `>=`.
+        rv_met = xsdbool( iv_rows >= is_expect-num ).
+      WHEN `<`.
+        rv_met = xsdbool( iv_rows < is_expect-num ).
+      WHEN `<=`.
+        rv_met = xsdbool( iv_rows <= is_expect-num ).
+    ENDCASE.
+  ENDMETHOD.
+
+  METHOD is_name.
+    CONSTANTS lc_name TYPE string VALUE `ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_`.
+    rv_ok = xsdbool( iv_text IS NOT INITIAL AND iv_text CO lc_name ).
+  ENDMETHOD.
+
+  METHOD id_list.
+    DATA lt_raw TYPE string_table.
+
+    DATA(lv_text) = to_upper( replace( val = iv_text sub = `,` with = ` ` occ = 0 ) ).
+    SPLIT lv_text AT space INTO TABLE lt_raw.
+    LOOP AT lt_raw INTO DATA(lv_id) WHERE table_line IS NOT INITIAL.
+      IF NOT line_exists( rt_ids[ table_line = lv_id ] ).
+        APPEND lv_id TO rt_ids.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD check_drill.
+    DATA lv_head   TYPE string.
+    DATA lv_target TYPE string.
+    DATA lv_arrow  TYPE abap_bool.
+    DATA lv_gap    TYPE string.
+    DATA ls_answer TYPE ty_answer.
+
+    DATA(lv_id_ok) = is_name( cs_info-id ).
+    IF lv_id_ok = abap_false.
+      add_issue( iv_index = iv_index iv_text = |#{ c_tag_id } "{ is_query-id }": { TEXT-e25 }| ).
+    ENDIF.
+
+    " #USES and the placeholders must match one to one
+    cs_info-uses = id_list( is_query-uses ).
+    LOOP AT cs_info-uses INTO DATA(lv_use).
+      DATA(lv_use_ok) = is_name( lv_use ).
+      IF lv_use_ok = abap_false.
+        add_issue( iv_index = iv_index iv_text = |#{ c_tag_uses } "{ lv_use }": { TEXT-e25 }| ).
+      ELSEIF NOT line_exists( cs_info-phs[ step = lv_use ] ).
+        add_issue( iv_index = iv_index iv_text = |#{ c_tag_uses } { lv_use }: { TEXT-e26 }| ).
+      ENDIF.
+    ENDLOOP.
+    LOOP AT cs_info-phs INTO DATA(ls_ph).
+      IF NOT line_exists( cs_info-uses[ table_line = ls_ph-step ] ).
+        add_issue( iv_index = iv_index iv_text = |\{{ ls_ph-step }.{ ls_ph-column }\}: { TEXT-e27 } #{ c_tag_uses }| ).
+      ENDIF.
+    ENDLOOP.
+
+    IF is_query-expect IS NOT INITIAL.
+      cs_info-expect = parse_expect( is_query-expect ).
+      IF cs_info-expect-error IS NOT INITIAL.
+        add_issue( iv_index = iv_index iv_text = cs_info-expect-error ).
+      ENDIF.
+    ENDIF.
+
+    " #ANSWER <letter> <text> [-> <id>]
+    LOOP AT is_query-answers INTO DATA(lv_raw).
+      CLEAR: ls_answer, lv_head, lv_target, lv_arrow, lv_gap.
+      DATA(lv_text) = condense( lv_raw ).
+      DATA(lv_tlen) = strlen( lv_text ).
+      IF lv_tlen > 2.
+        ls_answer-letter = to_upper( substring( val = lv_text len = 1 ) ).
+        lv_gap = substring( val = lv_text off = 1 len = 1 ).
+        DATA(lv_rest) = substring( val = lv_text off = 2 ).
+        split_target( EXPORTING iv_text   = lv_rest
+                      IMPORTING ev_head   = lv_head
+                                ev_target = lv_target
+                                ev_arrow  = lv_arrow ).
+      ENDIF.
+      IF lv_tlen < 3 OR ls_answer-letter CN c_letters OR lv_gap <> ` ` OR lv_head IS INITIAL.
+        add_issue( iv_index = iv_index iv_text = |#{ c_tag_answer } "{ lv_text }": { TEXT-e28 }| ).
+        CONTINUE.
+      ENDIF.
+      IF lv_arrow = abap_true.
+        DATA(lv_target_ok) = is_name( lv_target ).
+        IF lv_target_ok = abap_false.
+          add_issue( iv_index = iv_index iv_text = |#{ c_tag_answer } { ls_answer-letter }: { TEXT-e24 }| ).
+          CONTINUE.
+        ENDIF.
+      ENDIF.
+      IF line_exists( cs_info-answers[ letter = ls_answer-letter ] ).
+        add_issue( iv_index = iv_index iv_text = |#{ c_tag_answer } { ls_answer-letter }: { TEXT-e29 }| ).
+        CONTINUE.
+      ENDIF.
+      ls_answer-text   = lv_head.
+      ls_answer-target = lv_target.
+      APPEND ls_answer TO cs_info-answers.
+    ENDLOOP.
+
+    DATA(lv_check) = condense( is_query-check ).
+    IF is_query-answers IS NOT INITIAL AND lv_check IS INITIAL.
+      add_issue( iv_index = iv_index iv_text = |{ TEXT-e30 }| ).
+    ENDIF.
+    IF lv_check IS NOT INITIAL AND is_query-answers IS INITIAL.
+      add_issue( iv_index = iv_index iv_text = |{ TEXT-e31 }| ).
+    ENDIF.
+
+    " #CONCLUDE <letter> <text>, only for an answer that ends the path
+    LOOP AT is_query-concludes INTO lv_raw.
+      lv_text = condense( lv_raw ).
+      lv_tlen = strlen( lv_text ).
+      DATA(lv_letter) = COND string( WHEN lv_tlen > 2 THEN to_upper( substring( val = lv_text len = 1 ) ) ).
+      lv_gap = COND string( WHEN lv_tlen > 2 THEN substring( val = lv_text off = 1 len = 1 ) ).
+      READ TABLE cs_info-answers ASSIGNING FIELD-SYMBOL(<ls_answer>) WITH KEY letter = lv_letter.
+      IF sy-subrc <> 0 OR lv_tlen < 3 OR lv_gap <> ` `.
+        add_issue( iv_index = iv_index iv_text = |#{ c_tag_conclude } "{ lv_text }": { TEXT-e32 }| ).
+        CONTINUE.
+      ENDIF.
+      IF <ls_answer>-target IS NOT INITIAL.
+        add_issue( iv_index = iv_index iv_text = |#{ c_tag_conclude } { lv_letter }: { TEXT-e33 }| ).
+      ELSEIF <ls_answer>-conclude IS NOT INITIAL.
+        add_issue( iv_index = iv_index iv_text = |#{ c_tag_conclude } { lv_letter }: { TEXT-e34 }| ).
+      ELSE.
+        <ls_answer>-conclude = condense( substring( val = lv_text off = 2 ) ).
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD check_graph.
+    " edges come from #ANSWER and #EXPECT targets
+    CLEAR mt_edge.
+    LOOP AT mt_dinfo INTO DATA(ls_info).
+      DATA(lv_idx) = sy-tabix.
+      DATA(lv_same) = REDUCE i( INIT n = 0 FOR ls_other IN mt_dinfo WHERE ( id = ls_info-id ) NEXT n = n + 1 ).
+      IF lv_same > 1.
+        add_issue( iv_index = lv_idx iv_text = |#{ c_tag_id } { ls_info-id }: { TEXT-e35 }| ).
+      ENDIF.
+      LOOP AT ls_info-answers INTO DATA(ls_answer) WHERE target IS NOT INITIAL.
+        add_edge( iv_index = lv_idx iv_from = ls_info-id iv_to = ls_answer-target
+                  iv_tag = |#{ c_tag_answer } { ls_answer-letter }| ).
+      ENDLOOP.
+      IF ls_info-expect-target IS NOT INITIAL AND ls_info-expect-error IS INITIAL.
+        add_edge( iv_index = lv_idx iv_from = ls_info-id iv_to = ls_info-expect-target
+                  iv_tag = |#{ c_tag_expect }| ).
+      ENDIF.
+    ENDLOOP.
+
+    LOOP AT mt_dinfo INTO ls_info.
+      lv_idx = sy-tabix.
+      DATA(lv_loop) = reaches( iv_from = ls_info-id iv_to = ls_info-id ).
+      IF lv_loop = abap_true.
+        add_issue( iv_index = lv_idx iv_text = |{ ls_info-id }: { TEXT-e38 }| ).
+      ENDIF.
+      LOOP AT ls_info-uses INTO DATA(lv_use).
+        IF NOT line_exists( mt_dinfo[ id = lv_use ] ).
+          add_issue( iv_index = lv_idx iv_text = |#{ c_tag_uses } { lv_use }: { TEXT-e36 }| ).
+        ELSEIF lv_use = ls_info-id.
+          add_issue( iv_index = lv_idx iv_text = |#{ c_tag_uses } { lv_use }: { TEXT-e39 }| ).
+        ELSE.
+          DATA(lv_anc) = reaches( iv_from = lv_use iv_to = ls_info-id ).
+          IF lv_anc = abap_false.
+            add_issue( iv_index = lv_idx iv_text = |#{ c_tag_uses } { lv_use }: { TEXT-e40 } { ls_info-id }| ).
+          ENDIF.
+        ENDIF.
+      ENDLOOP.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD add_edge.
+    IF NOT line_exists( mt_dinfo[ id = iv_to ] ).
+      add_issue( iv_index = iv_index iv_text = |{ iv_tag } -> { iv_to }: { TEXT-e36 }| ).
+    ELSEIF iv_to = iv_from.
+      add_issue( iv_index = iv_index iv_text = |{ iv_tag } -> { iv_to }: { TEXT-e37 }| ).
+    ELSE.
+      APPEND VALUE ty_edge( src_id = iv_from dst_id = iv_to ) TO mt_edge.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD reaches.
+    " breadth-first walk along the edges from iv_from
+    DATA lt_queue TYPE string_table.
+    DATA lt_seen  TYPE tt_seen.
+
+    APPEND iv_from TO lt_queue.
+    DATA(lv_pos) = 1.
+    DATA(lv_n) = 1.
+    WHILE lv_pos <= lv_n.
+      READ TABLE lt_queue INTO DATA(lv_cur) INDEX lv_pos.
+      lv_pos += 1.
+      LOOP AT mt_edge INTO DATA(ls_edge) WHERE src_id = lv_cur.
+        IF ls_edge-dst_id = iv_to.
+          rv_yes = abap_true.
+          RETURN.
+        ENDIF.
+        INSERT ls_edge-dst_id INTO TABLE lt_seen.
+        IF sy-subrc = 0.
+          APPEND ls_edge-dst_id TO lt_queue.
+        ENDIF.
+      ENDLOOP.
+      lv_n = lines( lt_queue ).
+    ENDWHILE.
+  ENDMETHOD.
+
+  METHOD type_text.
+    " ABAP type text for a generated declaration; empty if the type cannot be used
+    DATA lo_elem TYPE REF TO cl_abap_elemdescr.
+
+    IF io_type IS NOT INSTANCE OF cl_abap_elemdescr.
+      RETURN.
+    ENDIF.
+    lo_elem = CAST #( io_type ).
+    DATA(lv_ddic) = lo_elem->is_ddic_type( ).
+    DATA(lv_name) = lo_elem->get_relative_name( ).
+    IF lv_ddic = abap_true AND lv_name IS NOT INITIAL.
+      rv_text = lv_name.
+      RETURN.
+    ENDIF.
+    DATA(lv_len)   = lo_elem->length.
+    DATA(lv_dec)   = lo_elem->decimals.
+    DATA(lv_chars) = lv_len / cl_abap_char_utilities=>charsize.
+    CASE lo_elem->type_kind.
+      WHEN cl_abap_typedescr=>typekind_char.
+        rv_text = |c LENGTH { lv_chars }|.
+      WHEN cl_abap_typedescr=>typekind_num.
+        rv_text = |n LENGTH { lv_chars }|.
+      WHEN cl_abap_typedescr=>typekind_date.
+        rv_text = `d`.
+      WHEN cl_abap_typedescr=>typekind_time.
+        rv_text = `t`.
+      WHEN cl_abap_typedescr=>typekind_int.
+        rv_text = `i`.
+      WHEN cl_abap_typedescr=>typekind_int1.
+        rv_text = `int1`.
+      WHEN cl_abap_typedescr=>typekind_int2.
+        rv_text = `int2`.
+      WHEN cl_abap_typedescr=>typekind_int8.
+        rv_text = `int8`.
+      WHEN cl_abap_typedescr=>typekind_float.
+        rv_text = `f`.
+      WHEN cl_abap_typedescr=>typekind_packed.
+        rv_text = |p LENGTH { lv_len } DECIMALS { lv_dec }|.
+      WHEN cl_abap_typedescr=>typekind_hex.
+        rv_text = |x LENGTH { lv_len }|.
+      WHEN cl_abap_typedescr=>typekind_string.
+        rv_text = `string`.
+      WHEN cl_abap_typedescr=>typekind_decfloat16.
+        rv_text = `decfloat16`.
+      WHEN cl_abap_typedescr=>typekind_decfloat34.
+        rv_text = `decfloat34`.
+      WHEN cl_abap_typedescr=>typekind_utclong.
+        rv_text = `utclong`.
+    ENDCASE.
+  ENDMETHOD.
+
+  METHOD file_sql.
+    " the statement as written in the file; placeholders stay as {Qnn.COLUMN}
+    DATA(lv_fields) = clean( is_query-field_list ).
+    IF lv_fields IS INITIAL.
+      lv_fields = `*`.
+    ENDIF.
+    rv_sql = build_sql( iv_fields = lv_fields
+                        iv_from   = clean( is_query-from_clause )
+                        iv_where  = clean( is_query-where_cond )
+                        iv_group  = clean( is_query-group_by )
+                        iv_having = clean( is_query-having_cond )
+                        iv_order  = clean( is_query-order_by )
+                        iv_max    = iv_max ).
+  ENDMETHOD.
+
+  METHOD build_steps.
+    CLEAR: mt_steps, mt_visit, mt_stack, mv_concl_step, mv_concl_letter, mv_concl_text, mv_saved.
+    LOOP AT mt_queries INTO DATA(ls_query).
+      DATA(lv_idx) = sy-tabix.
+      READ TABLE mt_dinfo INTO DATA(ls_info) INDEX lv_idx.
+      READ TABLE mt_prep INTO DATA(ls_prep) INDEX lv_idx.
+      APPEND VALUE ty_step( idx      = lv_idx
+                            id       = ls_info-id
+                            title    = clean( ls_query-title )
+                            ask      = clean( ls_query-ask )
+                            check    = clean( ls_query-check )
+                            file_sql = file_sql( is_query = ls_query iv_max = ls_prep-max_rows )
+                            uses     = ls_info-uses
+                            expect   = ls_info-expect
+                            answers  = ls_info-answers
+                            phs      = ls_info-phs ) TO mt_steps.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD drill.
+    DATA lv_go    TYPE string.
+    DATA lv_via   TYPE string.
+    DATA lv_stop  TYPE abap_bool.
+    DATA lt_start TYPE string_table.
+
+    mv_input = iv_input.
+    mv_file  = iv_file.
+    IF mt_steps IS INITIAL.
+      MESSAGE TEXT-e04 TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    " start with the one step that no #ANSWER or #EXPECT leads to, otherwise with the step list
+    LOOP AT mt_steps INTO DATA(ls_first).
+      IF NOT line_exists( mt_edge[ dst_id = ls_first-id ] ).
+        APPEND ls_first-id TO lt_start.
+      ENDIF.
+    ENDLOOP.
+    DATA(lv_starts) = lines( lt_start ).
+    IF lv_starts = 1.
+      lv_go  = lt_start[ 1 ].
+      lv_via = `START`.
+    ELSE.
+      lv_go  = pick_step( ).
+      lv_via = `LIST`.
+      IF lv_go IS INITIAL.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    DO.
+      IF lv_go IS NOT INITIAL.
+        run_step( iv_id = lv_go iv_via = lv_via ).
+        CLEAR lv_go.
+      ENDIF.
+      DATA(lv_top) = lines( mt_stack ).
+      IF lv_top = 0.
+        lv_go  = pick_step( ).
+        lv_via = `LIST`.
+        IF lv_go IS INITIAL.
+          EXIT.
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+      READ TABLE mt_stack INTO DATA(lv_id) INDEX lv_top.
+      READ TABLE mt_steps INTO DATA(ls_step) WITH KEY id = lv_id.
+      DATA(lv_vis) = lines( mt_visit ).
+      READ TABLE mt_visit ASSIGNING FIELD-SYMBOL(<ls_visit>) INDEX lv_vis.
+      IF sy-subrc <> 0.
+        EXIT.
+      ENDIF.
+
+      " a met #EXPECT with a target and no rows to look at goes on at once
+      IF <ls_visit>-via <> `BACK` AND <ls_visit>-route IS INITIAL AND ls_step-status = c_ok
+         AND ls_step-expect-target IS NOT INITIAL AND ls_step-rows = 0.
+        DATA(lv_auto) = expect_met( is_expect = ls_step-expect iv_rows = ls_step-rows ).
+        IF lv_auto = abap_true.
+          <ls_visit>-route = ls_step-expect-target.
+          MESSAGE |{ ls_step-id }: { ls_step-expect-text } { TEXT-d20 } { ls_step-expect-target }| TYPE 'S'.
+          lv_go  = ls_step-expect-target.
+          lv_via = `AUTO`.
+          CONTINUE.
+        ENDIF.
+      ENDIF.
+
+      show_step( lv_id ).
+      <ls_visit>-selected = sel_count( ls_step-result_ref ).
+
+      DATA(lv_action) = action_menu( ).
+      CASE lv_action.
+        WHEN `NEXT`.
+          next_step( EXPORTING is_step = ls_step
+                     IMPORTING ev_go   = lv_go
+                               ev_via  = lv_via
+                               ev_stop = lv_stop ).
+        WHEN `BACK`.
+          go_back( IMPORTING ev_go = lv_go ev_via = lv_via ).
+        WHEN `LIST`.
+          lv_go  = pick_step( ).
+          lv_via = `LIST`.
+        WHEN `SAVE`.
+          save_trail( ).
+        WHEN `EXIT`.
+          IF mv_saved = abap_false.
+            DATA(lv_save) = ask_yes_no( iv_title = CONV #( TEXT-d07 ) iv_text = CONV #( TEXT-d21 )
+                                        iv_yes   = CONV #( TEXT-d23 ) iv_no   = CONV #( TEXT-d24 ) ).
+            IF lv_save = abap_true.
+              save_trail( ).
+            ENDIF.
+          ENDIF.
+          lv_stop = abap_true.
+      ENDCASE.
+      IF lv_stop = abap_true.
+        EXIT.
+      ENDIF.
+    ENDDO.
+  ENDMETHOD.
+
+  METHOD run_step.
+    DATA lt_ranges TYPE tt_dref.
+    DATA lv_error  TYPE string.
+
+    READ TABLE mt_steps ASSIGNING FIELD-SYMBOL(<ls_step>) WITH KEY id = iv_id.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+    build_ranges( EXPORTING is_step   = <ls_step>
+                  IMPORTING et_ranges = lt_ranges
+                            ev_error  = lv_error ).
+    IF lv_error IS NOT INITIAL.
+      MESSAGE lv_error TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    " results that were built on an older selection in this step are dropped
+    clear_after( iv_id ).
+    READ TABLE mt_queries INTO DATA(ls_query) INDEX <ls_step>-idx.
+    READ TABLE mt_prep INTO DATA(ls_prep) INDEX <ls_step>-idx.
+    DATA(ls_result) = run_query( is_query  = ls_query
+                                 is_prep   = ls_prep
+                                 it_ranges = lt_ranges
+                                 iv_sel    = abap_true ).
+    <ls_step>-ran        = abap_true.
+    <ls_step>-status     = ls_result-status.
+    <ls_step>-message    = ls_result-message.
+    <ls_step>-rows       = ls_result-rows.
+    <ls_step>-result_ref = ls_result-result_ref.
+    APPEND iv_id TO mt_stack.
+    add_visit( iv_id = iv_id iv_via = iv_via ).
+    rv_ok = abap_true.
+  ENDMETHOD.
+
+  METHOD add_visit.
+    READ TABLE mt_steps INTO DATA(ls_step) WITH KEY id = iv_id.
+    DATA(lv_nr) = lines( mt_visit ) + 1.
+    DATA(ls_visit) = VALUE ty_visit( nr      = lv_nr
+                                     id      = iv_id
+                                     via     = iv_via
+                                     rows    = ls_step-rows
+                                     status  = ls_step-status
+                                     message = ls_step-message
+                                     expect  = ls_step-expect-text ).
+    ls_visit-selected = sel_count( ls_step-result_ref ).
+    IF ls_step-expect-text IS NOT INITIAL AND ls_step-status = c_ok.
+      DATA(lv_met) = expect_met( is_expect = ls_step-expect iv_rows = ls_step-rows ).
+      ls_visit-met = COND #( WHEN lv_met = abap_true THEN `MET` ELSE `NOT MET` ).
+    ENDIF.
+    APPEND ls_visit TO mt_visit.
+    mv_saved = abap_false.
+  ENDMETHOD.
+
+  METHOD clear_after.
+    LOOP AT mt_steps ASSIGNING FIELD-SYMBOL(<ls_step>) WHERE ran = abap_true.
+      IF line_exists( <ls_step>-uses[ table_line = iv_id ] ).
+        CLEAR: <ls_step>-ran, <ls_step>-result_ref, <ls_step>-rows.
+        clear_after( <ls_step>-id ).
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD build_ranges.
+    " one range table per placeholder: the distinct values of the column in the rows ticked in that step
+    DATA lt_seen  TYPE tt_seen.
+    DATA lr_range TYPE REF TO data.
+    DATA lx_any   TYPE REF TO cx_root.
+    FIELD-SYMBOLS <lt_src>   TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <ls_row>   TYPE any.
+    FIELD-SYMBOLS <lv_sel>   TYPE any.
+    FIELD-SYMBOLS <lv_val>   TYPE any.
+    FIELD-SYMBOLS <lt_range> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <ls_range> TYPE any.
+    FIELD-SYMBOLS <lv_comp>  TYPE any.
+
+    CLEAR: et_ranges, ev_error.
+    LOOP AT is_step-phs INTO DATA(ls_ph).
+      READ TABLE mt_steps INTO DATA(ls_src) WITH KEY id = ls_ph-step.
+      IF sy-subrc <> 0 OR ls_src-ran = abap_false OR ls_src-result_ref IS NOT BOUND.
+        ev_error = |{ TEXT-d28 } { ls_ph-step }|.
+        RETURN.
+      ENDIF.
+      TRY.
+          DATA(lo_elem) = CAST cl_abap_elemdescr( ls_ph-type ).
+          DATA(lo_line) = cl_abap_structdescr=>get( VALUE abap_component_tab(
+                            ( name = `SIGN`   type = cl_abap_elemdescr=>get_c( 1 ) )
+                            ( name = `OPTION` type = cl_abap_elemdescr=>get_c( 2 ) )
+                            ( name = `LOW`    type = lo_elem )
+                            ( name = `HIGH`   type = lo_elem ) ) ).
+          DATA(lo_tab) = cl_abap_tabledescr=>get( p_line_type = lo_line ).
+          CREATE DATA lr_range TYPE HANDLE lo_tab.
+        CATCH cx_root INTO lx_any.
+          ev_error = |\{{ ls_ph-step }.{ ls_ph-column }\}: { err_text( lx_any ) }|.
+          RETURN.
+      ENDTRY.
+      ASSIGN lr_range->* TO <lt_range>.
+      CLEAR lt_seen.
+      ASSIGN ls_src-result_ref->* TO <lt_src>.
+      LOOP AT <lt_src> ASSIGNING <ls_row>.
+        ASSIGN COMPONENT c_sel OF STRUCTURE <ls_row> TO <lv_sel>.
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
+        IF <lv_sel> <> abap_true.
+          CONTINUE.
+        ENDIF.
+        ASSIGN COMPONENT ls_ph-column OF STRUCTURE <ls_row> TO <lv_val>.
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
+        DATA(lv_key) = |{ <lv_val> }|.
+        INSERT lv_key INTO TABLE lt_seen.
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
+        DATA(lv_count) = lines( lt_seen ).
+        IF lv_count > c_max_values.
+          ev_error = |\{{ ls_ph-step }.{ ls_ph-column }\}: { TEXT-d29 } { c_max_values }|.
+          RETURN.
+        ENDIF.
+        APPEND INITIAL LINE TO <lt_range> ASSIGNING <ls_range>.
+        ASSIGN COMPONENT `SIGN` OF STRUCTURE <ls_range> TO <lv_comp>.
+        <lv_comp> = 'I'.
+        ASSIGN COMPONENT `OPTION` OF STRUCTURE <ls_range> TO <lv_comp>.
+        <lv_comp> = 'EQ'.
+        ASSIGN COMPONENT `LOW` OF STRUCTURE <ls_range> TO <lv_comp>.
+        <lv_comp> = <lv_val>.
+      ENDLOOP.
+      IF <lt_range> IS INITIAL.
+        " never run with an empty value list: an empty range would select everything
+        ev_error = |{ TEXT-d28 } { ls_ph-step }|.
+        RETURN.
+      ENDIF.
+      APPEND lr_range TO et_ranges.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD sel_count.
+    FIELD-SYMBOLS <lt_data> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <ls_row>  TYPE any.
+    FIELD-SYMBOLS <lv_sel>  TYPE any.
+
+    IF ir_data IS NOT BOUND.
+      RETURN.
+    ENDIF.
+    ASSIGN ir_data->* TO <lt_data>.
+    LOOP AT <lt_data> ASSIGNING <ls_row>.
+      ASSIGN COMPONENT c_sel OF STRUCTURE <ls_row> TO <lv_sel>.
+      IF sy-subrc = 0.
+        IF <lv_sel> = abap_true.
+          rv_count += 1.
+        ENDIF.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD next_step.
+    DATA lt_opts TYPE string_table.
+
+    CLEAR: ev_go, ev_via, ev_stop.
+    DATA(lv_vis) = lines( mt_visit ).
+    READ TABLE mt_visit ASSIGNING FIELD-SYMBOL(<ls_visit>) INDEX lv_vis.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+    IF is_step-status <> c_ok.
+      MESSAGE |{ is_step-id }: { is_step-message }| TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    " #EXPECT ... -> <id>: a met rule routes without asking the check
+    IF is_step-expect-target IS NOT INITIAL.
+      DATA(lv_met) = expect_met( is_expect = is_step-expect iv_rows = is_step-rows ).
+      IF lv_met = abap_true.
+        <ls_visit>-route = is_step-expect-target.
+        mv_saved = abap_false.
+        ev_go  = is_step-expect-target.
+        ev_via = `AUTO`.
+        RETURN.
+      ENDIF.
+    ENDIF.
+    IF is_step-check IS INITIAL.
+      MESSAGE TEXT-d10 TYPE 'S'.
+      RETURN.
+    ENDIF.
+
+    LOOP AT is_step-answers INTO DATA(ls_answer).
+      APPEND |{ ls_answer-letter }  { ls_answer-text }| TO lt_opts.
+    ENDLOOP.
+    APPEND CONV string( TEXT-d08 ) TO lt_opts.
+    DATA(lv_pick) = decide( iv_title = CONV #( TEXT-d09 ) iv_text = is_step-check it_options = lt_opts ).
+    DATA(lv_answers) = lines( is_step-answers ).
+    IF lv_pick = 0.
+      RETURN.
+    ENDIF.
+    mv_saved = abap_false.
+    CLEAR: <ls_visit>-letter, <ls_visit>-answer, <ls_visit>-target, <ls_visit>-note.
+    IF lv_pick <= lv_answers.
+      READ TABLE is_step-answers INTO ls_answer INDEX lv_pick.
+      <ls_visit>-letter = ls_answer-letter.
+      <ls_visit>-answer = ls_answer-text.
+      <ls_visit>-target = ls_answer-target.
+      IF ls_answer-target IS NOT INITIAL.
+        ev_go  = ls_answer-target.
+        ev_via = `ANSWER`.
+        RETURN.
+      ENDIF.
+      " an answer without a target ends the path with its conclusion
+      mv_concl_step   = is_step-id.
+      mv_concl_letter = ls_answer-letter.
+      mv_concl_text   = ls_answer-conclude.
+      IF mv_concl_text IS INITIAL.
+        mv_concl_text = TEXT-d11.
+      ENDIF.
+      DATA(lv_exit) = ask_yes_no( iv_title = CONV #( TEXT-d12 )
+                                  iv_text  = |{ is_step-id } { ls_answer-letter }: { mv_concl_text }|
+                                  iv_yes   = CONV #( TEXT-d13 )
+                                  iv_no    = CONV #( TEXT-d14 ) ).
+      IF lv_exit = abap_true.
+        DATA(lv_saved) = save_trail( ).
+        ev_stop = lv_saved.
+      ENDIF.
+    ELSE.
+      " Other: a short note typed by the user, the only free text in the trail file
+      DATA(lv_note) = note_popup( ).
+      <ls_visit>-letter = `OTHER`.
+      <ls_visit>-note   = lv_note.
+      mv_concl_step   = is_step-id.
+      mv_concl_letter = `OTHER`.
+      mv_concl_text   = TEXT-d27.
+      DATA(lv_more) = ask_yes_no( iv_title = CONV #( TEXT-d08 ) iv_text = CONV #( TEXT-d22 )
+                                  iv_yes   = CONV #( TEXT-d23 ) iv_no   = CONV #( TEXT-d24 ) ).
+      IF lv_more = abap_true.
+        ev_go  = pick_step( ).
+        ev_via = `LIST`.
+      ENDIF.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD go_back.
+    CLEAR: ev_go, ev_via.
+    DATA(lv_n) = lines( mt_stack ).
+    IF lv_n < 2.
+      MESSAGE TEXT-d19 TYPE 'S'.
+      RETURN.
+    ENDIF.
+    DELETE mt_stack INDEX lv_n.
+    lv_n -= 1.
+    READ TABLE mt_stack INTO DATA(lv_prev) INDEX lv_n.
+    READ TABLE mt_steps INTO DATA(ls_prev) WITH KEY id = lv_prev.
+    IF ls_prev-ran = abap_true.
+      " its result and the ticked rows are kept
+      add_visit( iv_id = lv_prev iv_via = `BACK` ).
+    ELSE.
+      " its result was dropped because a selection before it changed: run it again
+      DELETE mt_stack INDEX lv_n.
+      ev_go  = lv_prev.
+      ev_via = `BACK`.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD pick_step.
+    " every step whose #USES steps have ticked rows (or that has no #USES)
+    DATA lt_opts TYPE string_table.
+    DATA lt_ids  TYPE string_table.
+
+    LOOP AT mt_steps INTO DATA(ls_step).
+      DATA(lv_ready) = abap_true.
+      LOOP AT ls_step-uses INTO DATA(lv_use).
+        READ TABLE mt_steps INTO DATA(ls_used) WITH KEY id = lv_use.
+        IF sy-subrc <> 0.
+          lv_ready = abap_false.
+          CONTINUE.
+        ENDIF.
+        DATA(lv_ticked) = sel_count( ls_used-result_ref ).
+        IF ls_used-ran = abap_false OR lv_ticked = 0.
+          lv_ready = abap_false.
+        ENDIF.
+      ENDLOOP.
+      DATA(lv_count) = lines( lt_ids ).
+      IF lv_ready = abap_true AND lv_count < 14.
+        APPEND ls_step-id TO lt_ids.
+        APPEND |{ ls_step-id }  { ls_step-title }| TO lt_opts.
+      ENDIF.
+    ENDLOOP.
+    APPEND CONV string( TEXT-d17 ) TO lt_opts.
+    DATA(lv_pick) = decide( iv_title = CONV #( TEXT-d04 ) iv_text = CONV #( TEXT-d18 ) it_options = lt_opts ).
+    IF lv_pick > 0.
+      READ TABLE lt_ids INTO rv_id INDEX lv_pick.
+      IF sy-subrc <> 0.
+        CLEAR rv_id.
+      ENDIF.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD action_menu.
+    DATA lt_opts TYPE string_table.
+
+    APPEND CONV string( TEXT-d02 ) TO lt_opts.
+    APPEND CONV string( TEXT-d03 ) TO lt_opts.
+    APPEND CONV string( TEXT-d04 ) TO lt_opts.
+    APPEND CONV string( TEXT-d05 ) TO lt_opts.
+    APPEND CONV string( TEXT-d06 ) TO lt_opts.
+    APPEND CONV string( TEXT-d07 ) TO lt_opts.
+    DATA(lv_pick) = decide( iv_title = CONV #( TEXT-d25 ) iv_text = CONV #( TEXT-d26 ) it_options = lt_opts ).
+    rv_action = SWITCH #( lv_pick WHEN 1 THEN `NEXT`
+                                  WHEN 2 THEN `BACK`
+                                  WHEN 3 THEN `LIST`
+                                  WHEN 5 THEN `SAVE`
+                                  WHEN 6 THEN `EXIT`
+                                  ELSE `SHOW` ).
+  ENDMETHOD.
+
+  METHOD decide.
+    " standard list popup; returns the line picked, 0 when cancelled
+    DATA lt_spopli TYPE STANDARD TABLE OF spopli WITH DEFAULT KEY.
+    DATA lv_answer TYPE c LENGTH 1.
+    DATA lv_title  TYPE c LENGTH 70.
+    DATA lv_t1     TYPE c LENGTH 70.
+    DATA lv_t2     TYPE c LENGTH 70.
+    DATA lv_t3     TYPE c LENGTH 70.
+
+    lv_title = iv_title.
+    DATA(lt_text) = wrap( iv_text = iv_text iv_width = 70 ).
+    lv_t1 = VALUE string( lt_text[ 1 ] OPTIONAL ).
+    lv_t2 = VALUE string( lt_text[ 2 ] OPTIONAL ).
+    lv_t3 = VALUE string( lt_text[ 3 ] OPTIONAL ).
+    LOOP AT it_options INTO DATA(lv_option).
+      APPEND VALUE #( varoption = lv_option ) TO lt_spopli.
+    ENDLOOP.
+    IF lt_spopli IS NOT INITIAL.
+      lt_spopli[ 1 ]-selflag = abap_true.
+    ENDIF.
+    CALL FUNCTION 'POPUP_TO_DECIDE_LIST'
+      EXPORTING
+        textline1          = lv_t1
+        textline2          = lv_t2
+        textline3          = lv_t3
+        titel              = lv_title
+      IMPORTING
+        answer             = lv_answer
+      TABLES
+        t_spopli           = lt_spopli
+      EXCEPTIONS
+        not_enough_answers = 1
+        too_much_answers   = 2
+        too_much_marks     = 3
+        OTHERS             = 4.
+    IF sy-subrc <> 0 OR lv_answer = 'A'.
+      RETURN.
+    ENDIF.
+    READ TABLE lt_spopli TRANSPORTING NO FIELDS WITH KEY selflag = abap_true.
+    IF sy-subrc = 0.
+      rv_pick = sy-tabix.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD ask_yes_no.
+    DATA lv_answer TYPE c LENGTH 1.
+    DATA lv_title  TYPE c LENGTH 70.
+    DATA lv_text   TYPE c LENGTH 400.
+    DATA lv_yes    TYPE c LENGTH 12.
+    DATA lv_no     TYPE c LENGTH 12.
+
+    lv_title = iv_title.
+    lv_text  = iv_text.
+    lv_yes   = iv_yes.
+    lv_no    = iv_no.
+    CALL FUNCTION 'POPUP_TO_CONFIRM'
+      EXPORTING
+        titlebar              = lv_title
+        text_question         = lv_text
+        text_button_1         = lv_yes
+        text_button_2         = lv_no
+        display_cancel_button = abap_false
+      IMPORTING
+        answer                = lv_answer
+      EXCEPTIONS
+        text_not_found        = 1
+        OTHERS                = 2.
+    rv_yes = xsdbool( sy-subrc = 0 AND lv_answer = '1' ).
+  ENDMETHOD.
+
+  METHOD note_popup.
+    DATA lt_fields TYPE STANDARD TABLE OF sval WITH DEFAULT KEY.
+    DATA lv_rc     TYPE c LENGTH 1.
+    DATA lv_title  TYPE c LENGTH 70.
+
+    lv_title = TEXT-d16.
+    APPEND VALUE #( tabname = 'TLINE' fieldname = 'TDLINE' ) TO lt_fields.
+    CALL FUNCTION 'POPUP_GET_VALUES'
+      EXPORTING
+        popup_title     = lv_title
+      IMPORTING
+        returncode      = lv_rc
+      TABLES
+        fields          = lt_fields
+      EXCEPTIONS
+        error_in_fields = 1
+        OTHERS          = 2.
+    IF sy-subrc = 0 AND lv_rc <> 'A'.
+      READ TABLE lt_fields INTO DATA(ls_field) INDEX 1.
+      IF sy-subrc = 0.
+        rv_note = condense( CONV string( ls_field-value ) ).
+        rv_note = clean( rv_note ).
+      ENDIF.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD wrap.
+    DATA lt_words TYPE string_table.
+    DATA lv_line  TYPE string.
+    DATA lv_new   TYPE string.
+
+    SPLIT iv_text AT space INTO TABLE lt_words.
+    LOOP AT lt_words INTO DATA(lv_word) WHERE table_line IS NOT INITIAL.
+      IF lv_line IS INITIAL.
+        lv_new = lv_word.
+      ELSE.
+        lv_new = |{ lv_line } { lv_word }|.
+      ENDIF.
+      DATA(lv_nlen) = strlen( lv_new ).
+      IF lv_nlen > iv_width AND lv_line IS NOT INITIAL.
+        APPEND lv_line TO rt_lines.
+        lv_line = lv_word.
+      ELSE.
+        lv_line = lv_new.
+      ENDIF.
+    ENDLOOP.
+    IF lv_line IS NOT INITIAL.
+      APPEND lv_line TO rt_lines.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD show_step.
+    DATA lo_head TYPE REF TO cl_salv_form_element.
+    FIELD-SYMBOLS <lt_data> TYPE STANDARD TABLE.
+
+    READ TABLE mt_steps INTO DATA(ls_step) WITH KEY id = iv_id.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+    IF ls_step-status <> c_ok OR ls_step-result_ref IS NOT BOUND.
+      MESSAGE |{ ls_step-id }: { ls_step-message }| TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    READ TABLE mt_prep INTO DATA(ls_prep) INDEX ls_step-idx.
+    mr_cur = ls_step-result_ref.
+    ASSIGN mr_cur->* TO <lt_data>.
+    TRY.
+        cl_salv_table=>factory( IMPORTING r_salv_table = mo_salv
+                                CHANGING  t_table      = <lt_data> ).
+        mo_salv->get_functions( )->set_all( abap_true ).
+        mo_salv->get_display_settings( )->set_list_header( CONV #( |{ ls_step-id } { ls_step-title }| ) ).
+        DATA(lo_columns) = mo_salv->get_columns( ).
+        lo_columns->set_optimize( abap_true ).
+        LOOP AT ls_prep-columns INTO DATA(lv_col).
+          TRY.
+              DATA(lo_col) = lo_columns->get_column( CONV #( lv_col ) ).
+              DATA(lv_long) = lo_col->get_long_text( ).
+              IF lv_long IS INITIAL.
+                lo_col->set_long_text( CONV #( lv_col ) ).
+                lo_col->set_medium_text( CONV #( lv_col ) ).
+                lo_col->set_short_text( CONV #( lv_col ) ).
+              ENDIF.
+            CATCH cx_salv_not_found.
+              CONTINUE.
+          ENDTRY.
+        ENDLOOP.
+        TRY.
+            DATA(lo_sel) = CAST cl_salv_column_table( lo_columns->get_column( CONV #( c_sel ) ) ).
+            lo_sel->set_cell_type( if_salv_c_cell_type=>checkbox_hotspot ).
+            lo_sel->set_long_text( CONV #( TEXT-d01 ) ).
+            lo_sel->set_medium_text( CONV #( TEXT-d01 ) ).
+            lo_sel->set_short_text( CONV #( TEXT-d01 ) ).
+          CATCH cx_salv_not_found.
+            CLEAR lo_sel.
+        ENDTRY.
+        lo_head = step_header( ls_step ).
+        mo_salv->set_top_of_list( lo_head ).
+        DATA(lo_events) = mo_salv->get_event( ).
+        SET HANDLER on_link_click FOR lo_events.
+        mo_salv->display( ).
+      CATCH cx_salv_msg INTO DATA(lx_salv).
+        MESSAGE lx_salv TYPE 'S' DISPLAY LIKE 'E'.
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD step_header.
+    DATA lv_row TYPE i.
+    DATA lv_to  TYPE string.
+
+    ro_grid = NEW #( ).
+    IF mv_question IS NOT INITIAL.
+      add_head( EXPORTING io_grid = ro_grid iv_label = CONV #( TEXT-h03 ) iv_text = mv_question CHANGING cv_row = lv_row ).
+    ENDIF.
+    add_head( EXPORTING io_grid = ro_grid iv_label = CONV #( TEXT-h04 ) iv_text = |{ is_step-id }  { is_step-title }|
+              CHANGING cv_row = lv_row ).
+    IF is_step-ask IS NOT INITIAL.
+      add_head( EXPORTING io_grid = ro_grid iv_label = CONV #( TEXT-h05 ) iv_text = is_step-ask CHANGING cv_row = lv_row ).
+    ENDIF.
+    DATA(lv_rows) = |{ is_step-rows }|.
+    IF is_step-message IS NOT INITIAL.
+      lv_rows = |{ lv_rows }  ({ is_step-message })|.
+    ENDIF.
+    add_head( EXPORTING io_grid = ro_grid iv_label = CONV #( TEXT-h06 ) iv_text = lv_rows CHANGING cv_row = lv_row ).
+    IF is_step-expect-text IS NOT INITIAL.
+      DATA(lv_met) = expect_met( is_expect = is_step-expect iv_rows = is_step-rows ).
+      DATA(lv_result) = COND string( WHEN lv_met = abap_true THEN `MET` ELSE `NOT MET` ).
+      add_head( EXPORTING io_grid = ro_grid iv_label = CONV #( TEXT-h07 ) iv_text = |{ is_step-expect-text }: { lv_result }|
+                CHANGING cv_row = lv_row ).
+    ENDIF.
+    IF is_step-check IS NOT INITIAL.
+      add_head( EXPORTING io_grid = ro_grid iv_label = CONV #( TEXT-h08 ) iv_text = is_step-check CHANGING cv_row = lv_row ).
+      LOOP AT is_step-answers INTO DATA(ls_answer).
+        CLEAR lv_to.
+        IF ls_answer-target IS NOT INITIAL.
+          lv_to = | -> { ls_answer-target }|.
+        ENDIF.
+        add_head( EXPORTING io_grid = ro_grid iv_label = `` iv_text = |{ ls_answer-letter }: { ls_answer-text }{ lv_to }|
+                  CHANGING cv_row = lv_row ).
+      ENDLOOP.
+    ENDIF.
+    add_head( EXPORTING io_grid = ro_grid iv_label = CONV #( TEXT-h09 ) iv_text = CONV #( TEXT-d26 ) CHANGING cv_row = lv_row ).
+  ENDMETHOD.
+
+  METHOD add_head.
+    DATA(lt_lines) = wrap( iv_text = iv_text iv_width = 110 ).
+    DATA(lv_first) = abap_true.
+    LOOP AT lt_lines INTO DATA(lv_line).
+      cv_row += 1.
+      IF lv_first = abap_true AND iv_label IS NOT INITIAL.
+        io_grid->create_label( row = cv_row column = 1 text = iv_label ).
+      ENDIF.
+      lv_first = abap_false.
+      io_grid->create_text( row = cv_row column = 2 text = lv_line ).
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD on_link_click.
+    FIELD-SYMBOLS <lt_data> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <ls_row>  TYPE any.
+    FIELD-SYMBOLS <lv_sel>  TYPE any.
+
+    DATA(lv_column) = CONV string( column ).
+    IF lv_column <> c_sel OR mr_cur IS NOT BOUND.
+      RETURN.
+    ENDIF.
+    ASSIGN mr_cur->* TO <lt_data>.
+    READ TABLE <lt_data> ASSIGNING <ls_row> INDEX row.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+    ASSIGN COMPONENT c_sel OF STRUCTURE <ls_row> TO <lv_sel>.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+    IF <lv_sel> = abap_true.
+      CLEAR <lv_sel>.
+    ELSE.
+      <lv_sel> = abap_true.
+    ENDIF.
+    mo_salv->refresh( ).
+  ENDMETHOD.
+
+  METHOD save_trail.
+    DATA(lv_file) = mv_file.
+    IF lv_file IS INITIAL.
+      lv_file = f4_save( iv_name = |zfi_sql_runner_trail_{ sy-sysid }_{ sy-datum }.txt| ).
+    ENDIF.
+    IF lv_file IS INITIAL.
+      RETURN.
+    ENDIF.
+    DATA(lv_ok) = write_file( iv_file = lv_file it_lines = build_trail( ) ).
+    IF lv_ok = abap_true.
+      mv_file  = lv_file.
+      mv_saved = abap_true.
+      rv_ok    = abap_true.
+      MESSAGE |{ TEXT-m03 } { lv_file }| TYPE 'S'.
+    ELSE.
+      MESSAGE |{ TEXT-e02 } { lv_file }| TYPE 'S' DISPLAY LIKE 'E'.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD build_trail.
+    " the trail holds no data values from SAP: counts, rule results, answers and the user's own note
+    DATA lt_path TYPE string_table.
+    DATA lv_out  TYPE string.
+    DATA lv_to   TYPE string.
+
+    DATA(lv_tab) = cl_abap_char_utilities=>horizontal_tab.
+    lv_out = |#ZFI_SQL_RUNNER_TRAIL{ lv_tab }SYSTEM={ sy-sysid }{ lv_tab }CLIENT={ sy-mandt }| &&
+             |{ lv_tab }RUN={ sy-datum DATE = ISO }T{ sy-uzeit TIME = ISO }{ lv_tab }INPUT={ mv_input }|.
+    APPEND lv_out TO rt_lines.
+    APPEND |#INFO{ lv_tab }{ TEXT-t01 }| TO rt_lines.
+    APPEND |#QUESTION{ lv_tab }{ clean( mv_question ) }| TO rt_lines.
+    LOOP AT mt_visit INTO DATA(ls_visit).
+      APPEND ls_visit-id TO lt_path.
+    ENDLOOP.
+    lv_out = concat_lines_of( table = lt_path sep = ` > ` ).
+    APPEND |#PATH{ lv_tab }{ lv_out }| TO rt_lines.
+    APPEND INITIAL LINE TO rt_lines.
+
+    LOOP AT mt_visit INTO ls_visit.
+      READ TABLE mt_steps INTO DATA(ls_step) WITH KEY id = ls_visit-id.
+      APPEND |#STEP{ lv_tab }{ ls_visit-nr }{ lv_tab }{ ls_visit-id }{ lv_tab }{ ls_step-title }{ lv_tab }VIA={ ls_visit-via }| TO rt_lines.
+      APPEND |SQL{ lv_tab }{ ls_step-file_sql }| TO rt_lines.
+      APPEND |STATUS{ lv_tab }{ ls_visit-status }{ lv_tab }{ ls_visit-message }| TO rt_lines.
+      APPEND |ROWS{ lv_tab }{ ls_visit-rows }| TO rt_lines.
+      APPEND |SELECTED{ lv_tab }{ ls_visit-selected }| TO rt_lines.
+      IF ls_visit-expect IS NOT INITIAL.
+        APPEND |EXPECT{ lv_tab }{ ls_visit-expect }{ lv_tab }{ ls_visit-met }| TO rt_lines.
+      ENDIF.
+      IF ls_visit-route IS NOT INITIAL.
+        APPEND |ROUTE{ lv_tab }AUTO -> { ls_visit-route }| TO rt_lines.
+      ENDIF.
+      IF ls_step-check IS NOT INITIAL.
+        APPEND |CHECK{ lv_tab }{ ls_step-check }| TO rt_lines.
+        IF ls_visit-letter = `OTHER`.
+          APPEND |ANSWER{ lv_tab }OTHER| TO rt_lines.
+          APPEND |NOTE{ lv_tab }{ ls_visit-note }| TO rt_lines.
+        ELSEIF ls_visit-letter IS NOT INITIAL.
+          IF ls_visit-target IS NOT INITIAL.
+            lv_to = |-> { ls_visit-target }|.
+          ELSE.
+            lv_to = `END`.
+          ENDIF.
+          APPEND |ANSWER{ lv_tab }{ ls_visit-letter }{ lv_tab }{ ls_visit-answer }{ lv_tab }{ lv_to }| TO rt_lines.
+        ELSEIF ls_visit-route IS INITIAL.
+          APPEND |ANSWER{ lv_tab }(not answered)| TO rt_lines.
+        ENDIF.
+      ENDIF.
+      APPEND |#END{ lv_tab }{ ls_visit-nr }| TO rt_lines.
+      APPEND INITIAL LINE TO rt_lines.
+    ENDLOOP.
+
+    IF mv_concl_step IS INITIAL.
+      APPEND |#CONCLUSION{ lv_tab }NONE{ lv_tab }{ TEXT-t02 }| TO rt_lines.
+    ELSE.
+      APPEND |#CONCLUSION{ lv_tab }{ mv_concl_step }{ lv_tab }{ mv_concl_letter }{ lv_tab }{ clean( mv_concl_text ) }| TO rt_lines.
+    ENDIF.
+  ENDMETHOD.
+
 ENDCLASS.
 
 CLASS lcl_guide IMPLEMENTATION.
@@ -1481,10 +3063,15 @@ CLASS lcl_guide IMPLEMENTATION.
     add( `` ).
     add( `INSTRUCTION` ).
     add( `Write ONLY a query file in the format below. No prose, no explanations, no markdown code fences,` ).
-    add( `nothing before or after the file. The user will describe the data they want: turn each question` ).
-    add( `into one query block. Use only tables and CDS entities that exist; the FIELD LISTS section at the end` ).
-    add( `gives the exact field names for the ones the user asked about. The runner only reads data: it runs` ).
-    add( `nothing but a SELECT, and it refuses the WHOLE file if any rule below is broken.` ).
+    add( `nothing before or after the file. There are two kinds of file:` ).
+    add( `- A plain query file: the user describes the data they want; turn each request into one query block.` ).
+    add( `  All blocks run at once and the user sends back the result rows.` ).
+    add( `- A guided investigation (drill-down) file, see GUIDED INVESTIGATION below: use it when the user wants` ).
+    add( `  a question answered or a cause found. The user runs it once and sends back only a trail file with` ).
+    add( `  row counts, rule results and answers, never the data itself.` ).
+    add( `Use only tables and CDS entities that exist; the FIELD LISTS section at the end gives the exact field` ).
+    add( `names for the ones the user asked about. The runner only reads data: it runs nothing but a SELECT,` ).
+    add( `and it refuses the WHOLE file if any rule below is broken.` ).
     add( `` ).
     add( `FORMAT` ).
     add( `A file holds one or more query blocks. A tag starts with # in column 1 (leading blanks are allowed).` ).
@@ -1499,6 +3086,7 @@ CLASS lcl_guide IMPLEMENTATION.
     add( |  #{ lcl_runner=>c_tag_orderby } <list> optional, comma separated| ).
     add( |  #{ lcl_runner=>c_tag_maxrows } <n>    rows to return; default { lcl_runner=>c_default_rows }, never more than { iv_cap } in this run| ).
     add( |  #{ lcl_runner=>c_tag_end }            ends the block| ).
+    add( `  Drill-down tags (#QUESTION #ASK #USES #EXPECT #CHECK #ANSWER #CONCLUDE): see GUIDED INVESTIGATION.` ).
     add( `Continuation: a line that does not start with # continues the previous tag. Indent it. Use this for` ).
     add( `long FROM, FIELDS and WHERE clauses. Blank lines are ignored.` ).
     add( `Comments: a line starting with #* or #-- or # followed by a blank. A # directly followed by a letter` ).
@@ -1532,11 +3120,12 @@ CLASS lcl_guide IMPLEMENTATION.
     add( `   Refused characters outside quoted literals: `
          && concat_lines_of( table = lcl_runner=>native_chars( ) sep = ` ` ) ).
     add( `   so: no double-quoted names, no || (ABAP SQL concatenation is &&), no schema.table names, no TOP / LIMIT.` ).
+    add( `   Also refused outside quoted literals: @ (no host variables) and { } except in a drill-down placeholder.` ).
     add( `   A number with decimals must be written as a quoted literal. An unclosed quote is refused.` ).
     add( `3. A semicolon anywhere (also inside a literal) is refused.` ).
     add( `4. The runner builds the SELECT itself from the tags, so the file never holds a statement of its own.` ).
     add( `   Text that belongs to no tag is refused, and so is an unknown tag such as #NOTE. Comments and the` ).
-    add( `   #TITLE text are not scanned.` ).
+    add( `   free text of #TITLE, #QUESTION, #ASK, #CHECK, #ANSWER and #CONCLUDE are not scanned.` ).
     add( |5. Every query that passes 1-4 is resolved and syntax checked by this system's ABAP compiler (release { sy-saprl }).| ).
     add( `   Unknown tables or fields, no display authorization, or anything that is not valid ABAP SQL for this` ).
     add( `   release refuses the whole file, with the compiler message for each failing query.` ).
@@ -1552,6 +3141,104 @@ CLASS lcl_guide IMPLEMENTATION.
     add( |#{ lcl_runner=>c_tag_orderby } <key_field>, <date_field>| ).
     add( |#{ lcl_runner=>c_tag_maxrows } 200| ).
     add( |#{ lcl_runner=>c_tag_end }| ).
+    add( `` ).
+    add( `GUIDED INVESTIGATION (DRILL-DOWN FILE)` ).
+    add( `Write the file the way an analyst guides a user step by step in a chat: "run this, look at that, tell` ).
+    add( `me what you see", and the next step depends on the answer. The runner shows one step at a time in a` ).
+    add( `grid. The user reads the rows, ticks the rows that matter and answers your check question. The answer` ).
+    add( `picks the next step, or ends the path with your conclusion. The user runs the file once.` ).
+    add( `` ).
+    add( `WHAT YOU GET BACK (the trail file)` ).
+    add( `It never holds data values from SAP. For each step visited: the step id and title, your SQL as you` ).
+    add( `wrote it (placeholders not expanded), the row count, how many rows the user ticked, MET or NOT MET for` ).
+    add( `#EXPECT, an automatic route if one was taken, your #CHECK question with the answer letter and text the` ).
+    add( `user picked (or OTHER with a short note the user typed), and at the end the conclusion reached.` ).
+    add( `So every conclusion must follow from row counts, MET / NOT MET and answer letters alone. Write your` ).
+    add( `reasoning into the #CONCLUDE texts in advance; you will never see the rows.` ).
+    add( `` ).
+    add( `DRILL-DOWN TAGS (any of them makes the file a drill-down file; a file without them runs as before)` ).
+    add( |  #{ lcl_runner=>c_tag_question } <text>   once, before the first #ID: the question or scenario the file answers| ).
+    add( |  #{ lcl_runner=>c_tag_ask } <text>        per step: what to look at in the grid and which rows to tick| ).
+    add( |  #{ lcl_runner=>c_tag_uses } <id>[, <id>]  the earlier steps whose ticked rows feed this step's placeholders| ).
+    add( |  #{ lcl_runner=>c_tag_expect } ROWS <op> <n> [-> <id>]   op is one of = <> > >= < <=, checked against the row count| ).
+    add( `                    and reported as MET or NOT MET. With -> <id>: when the rule is met the runner goes to <id>` ).
+    add( `                    without asking the #CHECK; with no rows at all it goes on at once ("nothing found").` ).
+    add( |  #{ lcl_runner=>c_tag_check } <question>  about what the user sees in the grid; required when the step branches| ).
+    add( |  #{ lcl_runner=>c_tag_answer } <letter> <text> [-> <id>]   one line per option, letters A to F, unique in the step;| ).
+    add( `                    -> <id> leads to that step, an answer without a target ends the path` ).
+    add( |  #{ lcl_runner=>c_tag_conclude } <letter> <text>   your conclusion for an answer that ends the path| ).
+    add( `The runner adds "Other" to every #CHECK: the user types a short note and the path ends, unless the user` ).
+    add( `picks another step from the step list. The free-text tags allow continuation lines. In a drill-down` ).
+    add( `file step ids use letters, digits and _ only and are unique. #NEXT and #OUTPUT are not tags: branching` ).
+    add( `comes only from #ANSWER and #EXPECT targets, and the trail never holds result rows.` ).
+    add( `` ).
+    add( `PLACEHOLDERS (carry the ticked rows into a later step)` ).
+    add( `  <field> IN {<id>.<column>}   only in #WHERE or #HAVING, outside quotes, in exactly this form` ).
+    add( `  <column> is an output column of step <id>: its alias, otherwise its field name.` ).
+    add( `  At run time it stands for the distinct values of that column in the rows the user TICKED in step <id>,` ).
+    add( |  passed as a typed value list, never as text. At most { lcl_runner=>c_max_values } distinct values, at most { lcl_runner=>c_max_ph } placeholders per step.| ).
+    add( `  If nothing is ticked in step <id>, the step does not run and the user is asked to tick rows first.` ).
+    add( `  Every <id> in a placeholder must be listed in #USES, and every #USES step must be used by a placeholder.` ).
+    add( `` ).
+    add( `FLOW RULES (checked with everything else before anything runs)` ).
+    add( `  - every -> target is an existing step and not the step itself` ).
+    add( `  - no loops: following #ANSWER and #EXPECT targets never leads back to a step` ).
+    add( `  - a #USES step must lead to this step through #ANSWER / #EXPECT targets (an earlier step on the path)` ).
+    add( `  - #ANSWER needs a #CHECK in the same step, and a #CHECK needs at least one #ANSWER` ).
+    add( `  - #CONCLUDE names an answer letter of the same step that has no target, once per letter` ).
+    add( `  - the run starts at the one step no target leads to; if there are several, the user picks from a list` ).
+    add( `` ).
+    add( `HOW TO WRITE THE INVESTIGATION` ).
+    add( `  1. Step 1 is broad: it finds the candidate records for the question.` ).
+    add( `  2. Each #ASK says exactly what to look at (which columns, what would be unusual) and which rows to tick.` ).
+    add( `  3. Each #CHECK is a question the user can answer from the grid, such as comparing two columns or a value` ).
+    add( `     being present or missing. Its #ANSWER options cover the likely outcomes.` ).
+    add( `  4. Every answer that ends the path gets a #CONCLUDE that states the cause or the next action.` ).
+    add( `  5. Use #EXPECT where the row count alone decides, e.g. ROWS = 0 -> <id> for "nothing found, check ...".` ).
+    add( `  6. Put every field the user needs to judge into #FIELDS, and keep each step small.` ).
+    add( `` ).
+    add( `DRILL-DOWN EXAMPLE (names and values in <> are placeholders)` ).
+    add( `#QUESTION Why does <record> '<value>' not show <expected_result>?` ).
+    add( `#ID Q01` ).
+    add( `#TITLE Candidate records` ).
+    add( `#FROM <table>` ).
+    add( `#FIELDS <key_field>, <date_field>, <status_field>` ).
+    add( `#WHERE <field> = '<value>'` ).
+    add( `#ORDERBY <date_field>` ).
+    add( `#MAXROWS 200` ).
+    add( `#ASK Look at <status_field> and <date_field>. Tick the rows dated after '<yyyymmdd>'.` ).
+    add( `#EXPECT ROWS = 0 -> Q03` ).
+    add( `#CHECK Is <status_field> blank on the rows you ticked?` ).
+    add( `#ANSWER A Yes, blank on every ticked row -> Q02` ).
+    add( `#ANSWER B No, it is filled` ).
+    add( `#CONCLUDE B <conclusion for B: the cause and the next action>` ).
+    add( `#END` ).
+    add( `#ID Q02` ).
+    add( `#TITLE Follow-up records for the ticked keys` ).
+    add( `#FROM <table2>` ).
+    add( `#FIELDS <key_field>, <field_a>, <field_b>` ).
+    add( `#WHERE <key_field> IN {Q01.<key_field>}` ).
+    add( `#USES Q01` ).
+    add( `#ASK Compare <field_a> with <field_b> on each row.` ).
+    add( `#EXPECT ROWS > 0` ).
+    add( `#CHECK Does <field_a> equal <field_b> on every row?` ).
+    add( `#ANSWER A Yes, on every row` ).
+    add( `#ANSWER B No, at least one row differs` ).
+    add( `#CONCLUDE A <conclusion for A>` ).
+    add( `#CONCLUDE B <conclusion for B>` ).
+    add( `#END` ).
+    add( `#ID Q03` ).
+    add( `#TITLE Nothing found in Q01: look in <table3>` ).
+    add( `#FROM <table3>` ).
+    add( `#FIELDS <key_field>, <field_c>` ).
+    add( `#WHERE <field_c> = '<value>'` ).
+    add( `#ASK Look for a row for '<value>'.` ).
+    add( `#CHECK Is there a row for '<value>'?` ).
+    add( `#ANSWER A Yes` ).
+    add( `#ANSWER B No` ).
+    add( `#CONCLUDE A <conclusion for A>` ).
+    add( `#CONCLUDE B <conclusion for B>` ).
+    add( `#END` ).
     add( `` ).
     add( `FIELD LISTS` ).
     DATA(lv_names) = 0.
@@ -1770,6 +3457,11 @@ START-OF-SELECTION.
 
   go_runner = NEW #( ).
   go_runner->run( it_lines = gt_input iv_cap = p_cap ).
+  IF go_runner->mv_drill = abap_true AND go_runner->mv_refused = abap_false.
+    " drill-down file: one step at a time; only the trail file (no data values) is written
+    go_runner->drill( iv_input = CONV #( p_in ) iv_file = CONV #( p_out ) ).
+    RETURN.
+  ENDIF.
   IF go_runner->mt_results IS INITIAL.
     MESSAGE TEXT-e04 TYPE 'S' DISPLAY LIKE 'E'.
     RETURN.
